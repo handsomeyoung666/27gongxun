@@ -10,8 +10,6 @@
 typedef struct {
     uint8_t id;                  /* 电机实际 ID，取值 0～14 */
     int8_t direction;            /* 正向安装为 1，反向安装为 -1 */
-    float min_angle_deg;         /* 相对零点的最小关节角度 */
-    float max_angle_deg;         /* 相对零点的最大关节角度 */
     float max_command_deg_s;     /* 位置指令的最大变化率，单位度/秒 */
     float kp;                    /* 宇树协议的转子侧位置增益 */
     float kd;                    /* 宇树协议的转子侧阻尼增益 */
@@ -51,8 +49,8 @@ platform_err_t bsp_m8010_get_feedback(bsp_m8010_feedback_t *out);
 
 platform_err_t bsp_m8010_set_gains(float kp, float kd);
 
-/* 一次设置运动范围、角度变化率与目标，失败时不更新现有目标。 */
-platform_err_t bsp_m8010_move(float angle_deg, float min_deg, float max_deg, float rate_deg_s);
+/* 一次设置角度变化率与目标，失败时不更新现有目标。 */
+platform_err_t bsp_m8010_move(float angle_deg, float rate_deg_s);
 
 /* 取消目标并发送停止模式，成功时收到停止模式回包。 */
 platform_err_t bsp_m8010_stop(void);

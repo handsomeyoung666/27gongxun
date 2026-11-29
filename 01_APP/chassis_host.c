@@ -482,9 +482,9 @@ static void auxiliary_request(long id,const char *verb,char *input)
 static void rotation_request(long id, const char *verb, char *input)
 {
     const long max_gain = wire_value(BSP_M8010_MAX_GAIN);
-    long args[4];
+    long args[2];
     if (strcmp(verb, "RINFO") == 0 && *input == '\0') {
-        reply(id, "RINFO 1 %ld", max_gain);
+        reply(id, "RINFO 2 %ld", max_gain);
         return;
     }
     if (strcmp(verb, "RGET") == 0 && *input == '\0') {
@@ -523,7 +523,7 @@ static void rotation_request(long id, const char *verb, char *input)
         return;
     }
     if (strcmp(verb, "RMOVE") == 0) {
-        if (!nav_args(input, args, 4U)) {
+        if (!nav_args(input, args, 2U)) {
             reply_result(id, PLATFORM_ERR_PARAM);
             return;
         }
@@ -535,8 +535,7 @@ static void rotation_request(long id, const char *verb, char *input)
                    nav_service_is_busy() || aux_motor_is_moving()) {
             reply_result(id, PLATFORM_ERR_BUSY);
         } else {
-            reply_result(id, m8010_diag_move(args[0] / 1000.0f, args[1] / 1000.0f,
-                                            args[2] / 1000.0f, args[3] / 1000.0f));
+            reply_result(id, m8010_diag_move(args[0] / 1000.0f, args[1] / 1000.0f));
         }
         return;
     }

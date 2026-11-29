@@ -97,6 +97,7 @@ function fakeWebSerial() {
     await page.addInitScript(fakeWebSerial);
     await page.goto("http://127.0.0.1:" + server.address().port);
     await page.click("#tab-motors");
+    assert.equal(await page.locator("#rotation-min, #rotation-max").count(), 0);
     assert(await page.locator("#rotation-go").isDisabled());
     await page.click("#connect");
     await page.waitForFunction(() => !document.getElementById("rotation-open").disabled);
@@ -117,17 +118,16 @@ function fakeWebSerial() {
     await page.fill("#rotation-kd", "0.15");
     await page.click("#rotation-apply");
     await page.waitForFunction(() => sent.includes("RGAIN 1000 150"));
-    await page.fill("#rotation-min", "-5");
-    await page.fill("#rotation-max", "5");
-    await page.fill("#rotation-rate", "10");
-    await page.fill("#rotation-destination", "5.1");
+    await page.fill("#rotation-rate", "0");
+    await page.fill("#rotation-destination", "1.5");
     await page.click("#rotation-go");
-    assert.match(await page.textContent("#rotation-message"), /行程内/);
+    assert.match(await page.textContent("#rotation-message"), /指令速度/);
     assert.equal(await page.evaluate(() => sent.some(s => s.startsWith("RMOVE "))), false);
 
     await rpc("!rfollow 0\n");
-    await page.fill("#rotation-destination", "1.5");
+    await page.fill("#rotation-rate", "10");
     await page.click("#rotation-go");
+    await page.waitForFunction(() => sent.includes("RMOVE 1500 10000"));
     await page.waitForFunction(() => document.getElementById("rotation-state").textContent === "转动中");
     assert.equal(await page.textContent("#rotation-angle"), "0.000");
     assert.match(await rpc("!rstate\n"), /^!R 1 -23456 -?\d+ 1280 192/);
@@ -174,7 +174,7 @@ function fakeWebSerial() {
     await page.waitForFunction(() => document.getElementById("rotation-state").textContent.includes("不支持"));
     assert(await page.locator("#rotation-open").isDisabled());
     assert.deepEqual(errors, []);
-    console.log("PASS R axis: signed live encoder, PD wire values, limits, feedback-based completion, stop, CRC failure, watchdog and old firmware.");
+    console.log("PASS R axis: signed live encoder, PD wire values, target plus speed, feedback-based completion, stop, CRC failure, watchdog and old firmware.");
   } finally {
     clearInterval(clock);
     await browser.close();

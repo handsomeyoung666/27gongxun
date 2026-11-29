@@ -27,7 +27,7 @@ typedef struct {
 /* 与主机协议运行在同一任务，独占 UART5。 */
 platform_err_t m8010_diag_open(uint8_t id, int8_t direction);
 platform_err_t m8010_diag_gains(uint16_t kp_x1000, uint16_t kd_x1000);
-platform_err_t m8010_diag_move(float target, float min_deg, float max_deg, float rate_deg_s);
+platform_err_t m8010_diag_move(float target, float rate_deg_s);
 void m8010_diag_stop(void);
 void m8010_diag_step(void);
 bool m8010_diag_busy(void);

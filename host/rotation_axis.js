@@ -25,12 +25,8 @@
       <label>阻尼 Kd<input id="rotation-kd" type="number" min="0" max="25.599" step="0.001" value="0.001"></label>
       <button id="rotation-apply" type="button" disabled>应用增益</button>
     </div>
-    <div class="rotation-controls">
-      <label>行程下限 / °<input id="rotation-min" type="number" step="0.001" max="0"></label>
-      <label>行程上限 / °<input id="rotation-max" type="number" step="0.001" min="0"></label>
-      <label>指令速度 / °/s<input id="rotation-rate" type="number" min="0.001" step="0.001" value="10"></label>
-    </div>
     <div class="rotation-controls rotation-move">
+      <label>指令速度 / °/s<input id="rotation-rate" type="number" min="0.001" step="0.001" value="10"></label>
       <label>相对零点目标角 / °<input id="rotation-destination" type="number" step="0.001"></label>
       <button id="rotation-go" type="button" disabled>转到目标角</button>
     </div>
@@ -90,9 +86,9 @@
   }
 
   function describeError(error) {
-    const text = {2: "设备通信或回转超时", 3: "角度、行程或增益超出范围",
+    const text = {2: "设备通信或回转超时", 3: "目标角、指令速度或增益参数无效",
       7: "R 轴尚未初始化或会话已过期", 9: "轴或底盘正在执行动作",
-      10: "R 轴回包、模式、故障码或行程异常"};
+      10: "R 轴回包、模式或电机状态异常"};
     return text[error.deviceCode] || error.message || deviceError(error.deviceCode);
   }
 
@@ -105,7 +101,7 @@
       if (capability === null) {
         const info = await hooks.request("RINFO", "RINFO");
         if (token !== epoch) return;
-        if (info.length !== 2 || info[0] !== 1 || !Number.isInteger(info[1]) || info[1] < 1 ||
+        if (info.length !== 2 || info[0] !== 2 || !Number.isInteger(info[1]) || info[1] < 1 ||
             info[1] > 65535) {
           capability = false;
           throw new Error("固件 R 轴诊断版本不匹配");
@@ -185,12 +181,9 @@
   action("apply", () => `RGAIN ${integer("kp", 1000, "请填写范围内的 Kp，最多三位小数", 1, capability)} ${integer("kd", 1000, "请填写范围内的 Kd，最多三位小数", 0, capability)}`,
     "增益已写入固件配置，在 FOC 指令中生效。");
   action("go", () => {
-    const low = integer("min", 1000, "请填写经确认的行程下限（≤ 0°）", -999999999, 0);
-    const high = integer("max", 1000, "请填写经确认的行程上限（≥ 0°）", 0, 999999999);
-    if (low >= high) throw new Error("行程上限须大于下限");
-    const value = integer("destination", 1000, "目标角须在已填写的行程内", low, high);
+    const value = integer("destination", 1000, "请填写有效目标角，最多三位小数", -999999999, 999999999);
     const rate = integer("rate", 1000, "请填写大于零的指令速度，最多三位小数", 1, 999999999);
-    return `RMOVE ${value} ${low} ${high} ${rate}`;
+    return `RMOVE ${value} ${rate}`;
   }, "目标已接收。");
   $("stop").addEventListener("click", () => void send("RSTOP", "停止请求已接收。", true));
   for (const id of ["kp", "kd"]) $(id).addEventListener("input", () => { gainEdited = true; });

@@ -160,10 +160,9 @@ static bool valid_gains(float kp, float kd)
            isfinite(kd) && kd >= 0.0f && kd <= BSP_M8010_MAX_GAIN;
 }
 
-static bool valid_motion(float min_deg, float max_deg, float rate_deg_s)
+static bool valid_rate(float rate_deg_s)
 {
-    return isfinite(min_deg) && isfinite(max_deg) && min_deg <= 0.0f && max_deg >= 0.0f &&
-           min_deg < max_deg && isfinite(rate_deg_s) && rate_deg_s > 0.0f;
+    return isfinite(rate_deg_s) && rate_deg_s > 0.0f;
 }
 
 platform_err_t bsp_m8010_init(UART_HandleTypeDef *uart, const bsp_m8010_config_t *config)
@@ -179,7 +178,7 @@ platform_err_t bsp_m8010_init(UART_HandleTypeDef *uart, const bsp_m8010_config_t
         return PLATFORM_ERR_PARAM;
     }
     if (config->id > 14U || (config->direction != 1 && config->direction != -1) ||
-        !valid_motion(config->min_angle_deg, config->max_angle_deg, config->max_command_deg_s) ||
+        !valid_rate(config->max_command_deg_s) ||
         !valid_gains(config->kp, config->kd)) {
         return PLATFORM_ERR_PARAM;
     }
@@ -293,14 +292,13 @@ platform_err_t bsp_m8010_set_gains(float kp, float kd)
     return PLATFORM_ERR_OK;
 }
 
-platform_err_t bsp_m8010_move(float angle_deg, float min_deg, float max_deg, float rate_deg_s)
+platform_err_t bsp_m8010_move(float angle_deg, float rate_deg_s)
 {
     if (port == NULL) {
         return PLATFORM_ERR_NOT_INITIALIZED;
     }
     int32_t counts;
-    if (!valid_motion(min_deg, max_deg, rate_deg_s) || !isfinite(angle_deg) ||
-        angle_deg < min_deg || angle_deg > max_deg || !target_counts(angle_deg, &counts)) {
+    if (!valid_rate(rate_deg_s) || !isfinite(angle_deg) || !target_counts(angle_deg, &counts)) {
         return PLATFORM_ERR_PARAM;
     }
     if (!feedback_fresh(HAL_GetTick())) {
@@ -309,14 +307,6 @@ platform_err_t bsp_m8010_move(float angle_deg, float min_deg, float max_deg, flo
     if (motor_error != 0U) {
         return PLATFORM_ERR_FAIL;
     }
-    const float current_deg = measured_angle();
-    if (current_deg < min_deg || current_deg > max_deg ||
-        (position_active && (command_deg < min_deg || command_deg > max_deg))) {
-        return PLATFORM_ERR_PARAM;
-    }
-
-    settings.min_angle_deg = min_deg;
-    settings.max_angle_deg = max_deg;
     settings.max_command_deg_s = rate_deg_s;
     target_deg = angle_deg;
     target_pending = true;
@@ -325,8 +315,7 @@ platform_err_t bsp_m8010_move(float angle_deg, float min_deg, float max_deg, flo
 
 platform_err_t bsp_m8010_set_target_angle_deg(float angle_deg)
 {
-    return bsp_m8010_move(angle_deg, settings.min_angle_deg, settings.max_angle_deg,
-                          settings.max_command_deg_s);
+    return bsp_m8010_move(angle_deg, settings.max_command_deg_s);
 }
 
 platform_err_t bsp_m8010_stop(void)

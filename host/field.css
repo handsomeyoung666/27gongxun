@@ -16,7 +16,7 @@
 .rotation-controls button { min-height: 31px; padding: 4px 5px; font-size: .7rem; }
 .rotation-connection { grid-template-columns: .7fr .85fr 1.4fr 1fr; }
 .rotation-gains { border-top: 1px solid var(--line); padding-top: 9px; }
-.rotation-move { grid-template-columns: 2fr 1fr; }
+.rotation-move { grid-template-columns: 1fr 1.6fr 1fr; }
 #rotation-message { margin-top: 8px; }
 #rotation-message:empty { display: none; }
 @media (max-width: 540px) {

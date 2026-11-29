@@ -8,7 +8,6 @@
 #define R_MAX_MOVE_MS 600000U
 #define R_ANGLE_TOLERANCE_DEG 0.3f
 #define R_SPEED_TOLERANCE_DEG_S 1.0f
-#define R_LIMIT_MARGIN_DEG 0.01f
 #define R_SETTLE_SAMPLES 3U
 
 static m8010_diag_state_t state;
@@ -16,7 +15,6 @@ static platform_err_t stop_reason;
 static uint32_t last_poll_ms;
 static uint32_t move_started_ms;
 static uint32_t move_timeout_ms;
-static float lower_deg, upper_deg;
 static unsigned settled_samples;
 
 static void request_stop(platform_err_t reason)
@@ -45,10 +43,10 @@ platform_err_t m8010_diag_open(uint8_t id, int8_t direction)
             return result;
         }
     }
-    /* 此阶段仅发送停止并读取编码器。真正运动前由操作者提供工作行程。 */
+    /* 此阶段仅发送停止并读取编码器。 */
     const bsp_m8010_config_t config = {
         .id = id, .direction = direction,
-        .min_angle_deg = 0.0f, .max_angle_deg = 1.0f, .max_command_deg_s = 1.0f,
+        .max_command_deg_s = 1.0f,
         .kp = kp / 1000.0f, .kd = kd / 1000.0f
     };
     const platform_err_t result = bsp_m8010_init(&huart5, &config);
@@ -76,7 +74,7 @@ platform_err_t m8010_diag_gains(uint16_t kp_x1000, uint16_t kd_x1000)
     return result;
 }
 
-platform_err_t m8010_diag_move(float target, float min_deg, float max_deg, float rate_deg_s)
+platform_err_t m8010_diag_move(float target, float rate_deg_s)
 {
     if (state.phase == M8010_DIAG_OFF) {
         return PLATFORM_ERR_NOT_INITIALIZED;
@@ -99,13 +97,11 @@ platform_err_t m8010_diag_move(float target, float min_deg, float max_deg, float
     if (travel_ms > R_MAX_MOVE_MS - R_SETTLE_MS) {
         return PLATFORM_ERR_PARAM;
     }
-    const platform_err_t result = bsp_m8010_move(target, min_deg, max_deg, rate_deg_s);
+    const platform_err_t result = bsp_m8010_move(target, rate_deg_s);
     if (result == PLATFORM_ERR_OK) {
         state.target_deg = target;
         state.phase = M8010_DIAG_MOVING;
         state.error = PLATFORM_ERR_OK;
-        lower_deg = min_deg;
-        upper_deg = max_deg;
         settled_samples = 0U;
         move_started_ms = HAL_GetTick();
         move_timeout_ms = (uint32_t)ceilf(travel_ms) + R_SETTLE_MS;
@@ -169,9 +165,7 @@ void m8010_diag_step(void)
     }
 
     bsp_m8010_feedback_t feedback;
-    if (bsp_m8010_get_feedback(&feedback) != PLATFORM_ERR_OK ||
-        feedback.angle_deg < lower_deg - R_LIMIT_MARGIN_DEG ||
-        feedback.angle_deg > upper_deg + R_LIMIT_MARGIN_DEG) {
+    if (bsp_m8010_get_feedback(&feedback) != PLATFORM_ERR_OK) {
         request_stop(PLATFORM_ERR_FAIL);
         return;
     }
