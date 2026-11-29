@@ -6,7 +6,7 @@
 #define BOARD_IMU_CONFIG_H
 
 /** @brief IMU 串口 HAL 句柄  */
-#define BOARD_IMU_UART_HANDLE huart5
+#define BOARD_IMU_UART_HANDLE huart2
 
 /** @brief 一次 DMA 接收使用的缓冲长度 单位字节 */
 #define BOARD_IMU_RX_BUF_LEN 88U

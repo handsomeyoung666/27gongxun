@@ -15,7 +15,7 @@ enum {
 
 /* GO-M8010-6 的位置计数每转 32768，转子到输出轴减速比为 6.33。 */
 #define M8010_COUNTS_PER_OUTPUT_DEG (32768.0 * 6.33 / 360.0)
-#define M8010_MAX_GAIN 25.599f
+#define M8010_SPEED_PER_COUNT (360.0f / (256.0f * 6.33f))
 
 static UART_HandleTypeDef *port;
 static bsp_m8010_config_t settings;
@@ -23,6 +23,9 @@ static uint8_t reply[M8010_RX_SIZE];
 
 static int32_t zero_counts;
 static int32_t measured_counts;
+static float measured_speed_deg_s;
+static uint8_t feedback_mode;
+static uint8_t motor_error;
 static uint32_t feedback_ms;
 static bool feedback_valid;
 
@@ -70,27 +73,32 @@ static void encode_command(uint8_t *frame, uint8_t mode, int32_t counts)
     write_u16(&frame[15], frame_crc(frame, 15U));
 }
 
-static platform_err_t decode_feedback(int32_t *counts)
+static platform_err_t decode_feedback(void)
 {
     const uint16_t crc = (uint16_t)(reply[14] | ((uint16_t)reply[15] << 8));
     if (reply[0] != 0xFDU || reply[1] != 0xEEU ||
         (reply[2] & 0x0FU) != settings.id || frame_crc(reply, 14U) != crc) {
         return PLATFORM_ERR_FAIL;
     }
-    if ((reply[12] & 0x07U) != 0U) {
-        return PLATFORM_ERR_FAIL;
-    }
-
     const uint32_t raw = (uint32_t)reply[7] | ((uint32_t)reply[8] << 8) |
                          ((uint32_t)reply[9] << 16) | ((uint32_t)reply[10] << 24);
-    *counts = raw <= INT32_MAX ? (int32_t)raw : (int32_t)((int64_t)raw - INT64_C(4294967296));
+    measured_counts = raw <= INT32_MAX ? (int32_t)raw :
+                      (int32_t)((int64_t)raw - INT64_C(4294967296));
+    const uint16_t speed = (uint16_t)(reply[5] | ((uint16_t)reply[6] << 8));
+    const int32_t signed_speed = speed <= INT16_MAX ? (int32_t)speed : (int32_t)speed - 65536;
+    measured_speed_deg_s = signed_speed * settings.direction * M8010_SPEED_PER_COUNT;
+    feedback_mode = (reply[2] >> 4) & 7U;
+    motor_error = reply[12] & 7U;
+    feedback_ms = HAL_GetTick();
+    feedback_valid = true;
     return PLATFORM_ERR_OK;
 }
 
-static platform_err_t exchange(uint8_t mode, int32_t target, int32_t *position)
+static platform_err_t exchange(uint8_t mode, int32_t target)
 {
     uint8_t tx[M8010_TX_SIZE] = {0};
     encode_command(tx, mode, target);
+    feedback_valid = false;
 
     /* 自动方向收发器在最后一位后自行接收，发送前先挂好 RX DMA。 */
     HAL_StatusTypeDef status = HAL_UART_Receive_DMA(port, reply, sizeof(reply));
@@ -115,7 +123,7 @@ static platform_err_t exchange(uint8_t mode, int32_t target, int32_t *position)
         return PLATFORM_ERR_FAIL;
     }
 
-    return decode_feedback(position);
+    return decode_feedback();
 }
 
 static bool feedback_fresh(uint32_t now)
@@ -146,6 +154,18 @@ static void cancel_target(void)
     position_active = false;
 }
 
+static bool valid_gains(float kp, float kd)
+{
+    return isfinite(kp) && kp >= 1.0f / 1280.0f && kp <= BSP_M8010_MAX_GAIN &&
+           isfinite(kd) && kd >= 0.0f && kd <= BSP_M8010_MAX_GAIN;
+}
+
+static bool valid_motion(float min_deg, float max_deg, float rate_deg_s)
+{
+    return isfinite(min_deg) && isfinite(max_deg) && min_deg <= 0.0f && max_deg >= 0.0f &&
+           min_deg < max_deg && isfinite(rate_deg_s) && rate_deg_s > 0.0f;
+}
+
 platform_err_t bsp_m8010_init(UART_HandleTypeDef *uart, const bsp_m8010_config_t *config)
 {
     if (port != NULL) {
@@ -159,26 +179,20 @@ platform_err_t bsp_m8010_init(UART_HandleTypeDef *uart, const bsp_m8010_config_t
         return PLATFORM_ERR_PARAM;
     }
     if (config->id > 14U || (config->direction != 1 && config->direction != -1) ||
-        !isfinite(config->min_angle_deg) || !isfinite(config->max_angle_deg) ||
-        config->min_angle_deg > 0.0f || config->max_angle_deg < 0.0f ||
-        config->min_angle_deg >= config->max_angle_deg ||
-        !isfinite(config->max_command_deg_s) || config->max_command_deg_s <= 0.0f ||
-        !isfinite(config->kp) || config->kp < 1.0f / 1280.0f || config->kp > M8010_MAX_GAIN ||
-        !isfinite(config->kd) || config->kd < 0.0f || config->kd > M8010_MAX_GAIN) {
+        !valid_motion(config->min_angle_deg, config->max_angle_deg, config->max_command_deg_s) ||
+        !valid_gains(config->kp, config->kd)) {
         return PLATFORM_ERR_PARAM;
     }
 
     port = uart;
     settings = *config;
-    const platform_err_t result = exchange(M8010_MODE_STOP, 0, &measured_counts);
-    if (result != PLATFORM_ERR_OK) {
+    const platform_err_t result = exchange(M8010_MODE_STOP, 0);
+    if (result != PLATFORM_ERR_OK || feedback_mode != M8010_MODE_STOP) {
         port = NULL;
-        return result;
+        return result == PLATFORM_ERR_OK ? PLATFORM_ERR_FAIL : result;
     }
 
     zero_counts = measured_counts;
-    feedback_ms = HAL_GetTick();
-    feedback_valid = true;
     return PLATFORM_ERR_OK;
 }
 
@@ -205,7 +219,7 @@ platform_err_t bsp_m8010_poll(void)
         } else {
             const float step = settings.max_command_deg_s * ((now - command_ms) * 0.001f);
             const float delta = target_deg - command_deg;
-            command_deg += fmaxf(-step, fminf(delta, step));
+            command_deg = fabsf(delta) <= step ? target_deg : command_deg + copysignf(step, delta);
             if (!target_counts(command_deg, &counts)) {
                 cancel_target();
                 return PLATFORM_ERR_FAIL;
@@ -213,15 +227,12 @@ platform_err_t bsp_m8010_poll(void)
         }
     }
 
-    const platform_err_t result = exchange(mode, counts, &measured_counts);
-    if (result != PLATFORM_ERR_OK) {
+    const platform_err_t result = exchange(mode, counts);
+    if (result != PLATFORM_ERR_OK || motor_error != 0U) {
         cancel_target();
-        feedback_valid = false;
-        return result;
+        return result == PLATFORM_ERR_OK ? PLATFORM_ERR_FAIL : result;
     }
 
-    feedback_ms = HAL_GetTick();
-    feedback_valid = true;
     position_active = target_pending;
     command_ms = now;
     return expired ? PLATFORM_ERR_TIMEOUT : PLATFORM_ERR_OK;
@@ -232,33 +243,112 @@ platform_err_t bsp_m8010_get_angle_deg(float *angle_deg)
     if (angle_deg == NULL) {
         return PLATFORM_ERR_PARAM;
     }
+    bsp_m8010_feedback_t feedback;
+    const platform_err_t result = bsp_m8010_get_feedback(&feedback);
+    if (result != PLATFORM_ERR_OK) {
+        return result;
+    }
+    if (feedback.motor_error != 0U) {
+        return PLATFORM_ERR_FAIL;
+    }
+    *angle_deg = feedback.angle_deg;
+    return result;
+}
+
+platform_err_t bsp_m8010_get_feedback(bsp_m8010_feedback_t *out)
+{
+    if (out == NULL) {
+        return PLATFORM_ERR_PARAM;
+    }
     if (port == NULL) {
         return PLATFORM_ERR_NOT_INITIALIZED;
     }
-    if (!feedback_fresh(HAL_GetTick())) {
+    const uint32_t now = HAL_GetTick();
+    if (!feedback_fresh(now)) {
         return PLATFORM_ERR_TIMEOUT;
     }
-
-    *angle_deg = measured_angle();
+    *out = (bsp_m8010_feedback_t){
+        .encoder_counts = measured_counts,
+        .angle_deg = measured_angle(),
+        .speed_deg_s = measured_speed_deg_s,
+        .age_ms = now - feedback_ms,
+        .mode = feedback_mode,
+        .motor_error = motor_error,
+        .final_target_sent = position_active && feedback_mode == M8010_MODE_FOC &&
+                             command_deg == target_deg
+    };
     return PLATFORM_ERR_OK;
 }
 
-platform_err_t bsp_m8010_set_target_angle_deg(float angle_deg)
+platform_err_t bsp_m8010_set_gains(float kp, float kd)
 {
     if (port == NULL) {
         return PLATFORM_ERR_NOT_INITIALIZED;
     }
+    if (!valid_gains(kp, kd)) {
+        return PLATFORM_ERR_PARAM;
+    }
+    settings.kp = kp;
+    settings.kd = kd;
+    return PLATFORM_ERR_OK;
+}
 
+platform_err_t bsp_m8010_move(float angle_deg, float min_deg, float max_deg, float rate_deg_s)
+{
+    if (port == NULL) {
+        return PLATFORM_ERR_NOT_INITIALIZED;
+    }
     int32_t counts;
-    if (!isfinite(angle_deg) || angle_deg < settings.min_angle_deg ||
-        angle_deg > settings.max_angle_deg || !target_counts(angle_deg, &counts)) {
+    if (!valid_motion(min_deg, max_deg, rate_deg_s) || !isfinite(angle_deg) ||
+        angle_deg < min_deg || angle_deg > max_deg || !target_counts(angle_deg, &counts)) {
         return PLATFORM_ERR_PARAM;
     }
     if (!feedback_fresh(HAL_GetTick())) {
         return PLATFORM_ERR_TIMEOUT;
     }
+    if (motor_error != 0U) {
+        return PLATFORM_ERR_FAIL;
+    }
+    const float current_deg = measured_angle();
+    if (current_deg < min_deg || current_deg > max_deg ||
+        (position_active && (command_deg < min_deg || command_deg > max_deg))) {
+        return PLATFORM_ERR_PARAM;
+    }
 
+    settings.min_angle_deg = min_deg;
+    settings.max_angle_deg = max_deg;
+    settings.max_command_deg_s = rate_deg_s;
     target_deg = angle_deg;
     target_pending = true;
     return PLATFORM_ERR_OK;
+}
+
+platform_err_t bsp_m8010_set_target_angle_deg(float angle_deg)
+{
+    return bsp_m8010_move(angle_deg, settings.min_angle_deg, settings.max_angle_deg,
+                          settings.max_command_deg_s);
+}
+
+platform_err_t bsp_m8010_stop(void)
+{
+    if (port == NULL) {
+        return PLATFORM_ERR_NOT_INITIALIZED;
+    }
+    cancel_target();
+    const platform_err_t result = exchange(M8010_MODE_STOP, 0);
+    return result == PLATFORM_ERR_OK && feedback_mode != M8010_MODE_STOP ?
+           PLATFORM_ERR_FAIL : result;
+}
+
+platform_err_t bsp_m8010_close(void)
+{
+    if (port == NULL) {
+        return PLATFORM_ERR_OK;
+    }
+    const platform_err_t result = bsp_m8010_stop();
+    if (result == PLATFORM_ERR_OK) {
+        port = NULL;
+        feedback_valid = false;
+    }
+    return result;
 }

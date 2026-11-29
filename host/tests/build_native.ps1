@@ -13,7 +13,9 @@ $argsCommon=@('-std=c11','-Wall','-Wextra','-Werror','-O2','-static','-ffunction
 if($LASTEXITCODE -ne 0){throw 'Service test build failed'}
 & (Join-Path $build 'service_test.exe')
 if($LASTEXITCODE -ne 0){throw 'Service tests failed'}
-& $Gcc @argsCommon (Join-Path $native 'protocol_runner.c') '-Wl,--gc-sections' -lm -o (Join-Path $build 'protocol_runner.exe')
+& $Gcc @argsCommon '-I' (Join-Path $fw '03_BSP/bsp_m8010/inc') `
+ (Join-Path $fw '03_BSP/bsp_m8010/src/bsp_m8010.c') (Join-Path $fw '01_APP/m8010_diag.c') `
+ (Join-Path $native 'm8010_hal.c') (Join-Path $native 'protocol_runner.c') '-Wl,--gc-sections' -lm -o (Join-Path $build 'protocol_runner.exe')
 if($LASTEXITCODE -ne 0){throw 'Protocol runner build failed'}
 & $Gcc @argsCommon (Join-Path $native 'aux_test.c') -lm -o (Join-Path $build 'aux_test.exe')
 if($LASTEXITCODE -ne 0){throw 'Auxiliary test build failed'}

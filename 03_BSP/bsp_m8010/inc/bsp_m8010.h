@@ -2,6 +2,7 @@
 #define BSP_M8010_H
 
 #include <stdint.h>
+#include <stdbool.h>
 
 #include "platform_error.h"
 #include "stm32f4xx_hal.h"
@@ -15,6 +16,18 @@ typedef struct {
     float kp;                    /* 宇树协议的转子侧位置增益 */
     float kd;                    /* 宇树协议的转子侧阻尼增益 */
 } bsp_m8010_config_t;
+
+typedef struct {
+    int32_t encoder_counts;
+    float angle_deg;
+    float speed_deg_s;
+    uint32_t age_ms;
+    uint8_t mode;
+    uint8_t motor_error;
+    bool final_target_sent;
+} bsp_m8010_feedback_t;
+
+#define BSP_M8010_MAX_GAIN 25.599f
 
 /*
  * 单电机接口，所有函数在同一任务调用。
@@ -32,6 +45,18 @@ platform_err_t bsp_m8010_poll(void);
 
 /* 读取最近一帧有效编码器反馈，换算为相对零点的输出轴角度（度）。 */
 platform_err_t bsp_m8010_get_angle_deg(float *angle_deg);
+
+/* 读取经帧头、ID 和 CRC 验证的反馈，保留电机报错帧内的诊断值。 */
+platform_err_t bsp_m8010_get_feedback(bsp_m8010_feedback_t *out);
+
+platform_err_t bsp_m8010_set_gains(float kp, float kd);
+
+/* 一次设置运动范围、角度变化率与目标，失败时不更新现有目标。 */
+platform_err_t bsp_m8010_move(float angle_deg, float min_deg, float max_deg, float rate_deg_s);
+
+/* 取消目标并发送停止模式，成功时收到停止模式回包。 */
+platform_err_t bsp_m8010_stop(void);
+platform_err_t bsp_m8010_close(void);
 
 /* 设置输出轴目标角度（度），由 poll 逐步下发并持续保持。成功表示目标已接受。 */
 platform_err_t bsp_m8010_set_target_angle_deg(float angle_deg);

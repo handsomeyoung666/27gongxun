@@ -14,6 +14,7 @@
 #include "navigation_service.h"
 #include "field_map.h"
 #include "aux_motor_service.h"
+#include "m8010_diag.h"
 #include "board_zdt_config.h"
 #include "cmsis_os2.h"
 #include "host_uart_port.h"
@@ -53,6 +54,7 @@ static void drop_session(void)
 {
     nav_service_cancel(NAV_E_SESSION);
     if(greeted||heartbeat_seen)aux_motor_stop_all();
+    m8010_diag_stop();
     if (host_controls_motion && chassis_stop() == PLATFORM_ERR_OK) {
         host_controls_motion = false;
     }
@@ -348,7 +350,8 @@ static void navigation_request(long id, const char *verb, char *input)
     if (strcmp(verb,"NAVRUN")==0 || strcmp(verb,"NAVRUNSTATE")==0) {
         if (!nav_args(input,a,1) || !nav_scene_id(a[0])) { reply_result(id,PLATFORM_ERR_PARAM);return; }
         if (strcmp(verb,"NAVRUN")==0) {
-            const platform_err_t result=aux_motor_is_moving()?PLATFORM_ERR_BUSY:nav_service_start_run((uint32_t)a[0],HAL_GetTick());
+            const platform_err_t result = aux_motor_is_moving() || m8010_diag_busy() ?
+                PLATFORM_ERR_BUSY : nav_service_start_run((uint32_t)a[0], HAL_GetTick());
             if (result==PLATFORM_ERR_OK) host_controls_motion=true;
             reply_result(id,result);
         } else {
@@ -369,7 +372,7 @@ static void navigation_request(long id, const char *verb, char *input)
         return;
     }
     if (strcmp(verb,"NAVBEGIN")==0) {
-        if(aux_motor_is_moving()){reply_result(id,PLATFORM_ERR_BUSY);return;}
+        if(aux_motor_is_moving() || m8010_diag_busy()){reply_result(id,PLATFORM_ERR_BUSY);return;}
         if (!nav_args(input,a,10) || !nav_scene_id(a[0]) || !nav_halves(a[1],a[2]) ||
             a[3]<1 || a[3]>2 || a[4]!=NAV_COORD_ODOM || a[5]<0 || a[5]>NAV_MAX_OBSTACLES) { reply_result(id,PLATFORM_ERR_PARAM);return; }
         const nav_scene_header_t h={.scene_id=(uint32_t)a[0],.map_checksum=((uint32_t)a[1]<<16)|(uint32_t)a[2],
@@ -387,7 +390,7 @@ static void navigation_request(long id, const char *verb, char *input)
         reply_result(id,nav_service_commit((uint32_t)a[0],((uint32_t)a[1]<<16)|(uint32_t)a[2],HAL_GetTick()));return;
     }
     if (strcmp(verb,"NAVPLAN")==0) {
-        if(aux_motor_is_moving()){reply_result(id,PLATFORM_ERR_BUSY);return;}
+        if(aux_motor_is_moving() || m8010_diag_busy()){reply_result(id,PLATFORM_ERR_BUSY);return;}
         if (!nav_args(input,a,3) || !nav_scene_id(a[0]) || a[1]<0 || a[1]>1 || a[2]<0 || a[2]>=NAV_NODES) { reply_result(id,PLATFORM_ERR_PARAM);return; }
         reply_result(id,nav_service_request_plan((uint32_t)a[0],(uint8_t)a[1],(uint8_t)a[2],HAL_GetTick()));return;
     }
@@ -470,10 +473,74 @@ static void auxiliary_request(long id,const char *verb,char *input)
         r=(aux_request_t){.op=AUX_POSITION,.mode=(uint8_t)a[1],.value=(int32_t)a[2],.speed=(uint16_t)a[3],.accel=(uint8_t)a[4]};
     }else{reply_result(id,PLATFORM_ERR_NOT_SUPPORTED);return;}
     if(a[0]<1||a[0]>255){reply_result(id,PLATFORM_ERR_PARAM);return;}
-    if(r.op!=AUX_STOP&&r.op!=AUX_DISABLE&&nav_service_is_busy()){reply_result(id,PLATFORM_ERR_BUSY);return;}
+    if(r.op!=AUX_STOP&&r.op!=AUX_DISABLE&&(nav_service_is_busy() || m8010_diag_busy())){reply_result(id,PLATFORM_ERR_BUSY);return;}
     uint32_t sequence;const platform_err_t error=aux_motor_submit((uint8_t)a[0],r,HAL_GetTick(),&sequence);
     if(error!=PLATFORM_ERR_OK){reply_result(id,error);return;}
     reply(id,"AXACK %ld %lu",a[0],(unsigned long)sequence);
+}
+
+static void rotation_request(long id, const char *verb, char *input)
+{
+    const long max_gain = wire_value(BSP_M8010_MAX_GAIN);
+    long args[4];
+    if (strcmp(verb, "RINFO") == 0 && *input == '\0') {
+        reply(id, "RINFO 1 %ld", max_gain);
+        return;
+    }
+    if (strcmp(verb, "RGET") == 0 && *input == '\0') {
+        m8010_diag_state_t s;
+        m8010_diag_get(&s);
+        const bsp_m8010_feedback_t *f = &s.feedback;
+        reply(id, "RSTATE %u %d %u %d %u %u %u %ld %ld %ld %lu %u %u %ld",
+              (unsigned)s.phase, (int)s.error, (unsigned)s.id, (int)s.direction,
+              (unsigned)s.kp_x1000, (unsigned)s.kd_x1000, (unsigned)s.feedback_valid,
+              (long)f->encoder_counts, wire_value(f->angle_deg), wire_value(f->speed_deg_s),
+              (unsigned long)(s.feedback_valid ? f->age_ms : UINT32_MAX),
+              (unsigned)f->mode, (unsigned)f->motor_error, wire_value(s.target_deg));
+        return;
+    }
+    if (strcmp(verb, "RSTOP") == 0 && *input == '\0') {
+        m8010_diag_stop();
+        reply_result(id, PLATFORM_ERR_OK);
+        return;
+    }
+    if (strcmp(verb, "RINIT") == 0) {
+        if (!nav_args(input, args, 2U) || args[0] < 0L || args[0] > 14L ||
+            (args[1] != 1L && args[1] != -1L)) {
+            reply_result(id, PLATFORM_ERR_PARAM);
+            return;
+        }
+        reply_result(id, m8010_diag_open((uint8_t)args[0], (int8_t)args[1]));
+        return;
+    }
+    if (strcmp(verb, "RGAIN") == 0) {
+        if (!nav_args(input, args, 2U) || args[0] < 1L || args[0] > max_gain ||
+            args[1] < 0L || args[1] > max_gain) {
+            reply_result(id, PLATFORM_ERR_PARAM);
+            return;
+        }
+        reply_result(id, m8010_diag_gains((uint16_t)args[0], (uint16_t)args[1]));
+        return;
+    }
+    if (strcmp(verb, "RMOVE") == 0) {
+        if (!nav_args(input, args, 4U)) {
+            reply_result(id, PLATFORM_ERR_PARAM);
+            return;
+        }
+        chassis_status_t chassis;
+        const platform_err_t read = chassis_get_status(&chassis);
+        if (read != PLATFORM_ERR_OK) {
+            reply_result(id, read);
+        } else if (chassis.phase != CHASSIS_MOTION_IDLE || chassis.shutdown_pending ||
+                   nav_service_is_busy() || aux_motor_is_moving()) {
+            reply_result(id, PLATFORM_ERR_BUSY);
+        } else {
+            reply_result(id, m8010_diag_move(args[0] / 1000.0f, args[1] / 1000.0f,
+                                            args[2] / 1000.0f, args[3] / 1000.0f));
+        }
+        return;
+    }
+    reply_result(id, PLATFORM_ERR_NOT_SUPPORTED);
 }
 
 /** @brief 分发完整且校验通过的命令 */
@@ -510,10 +577,12 @@ static void dispatch(char *body)
     if (strcmp(body, "STOP") == 0 && *input == '\0') {
         nav_service_cancel(NAV_E_CANCELLED);
         aux_motor_stop_all();
+        m8010_diag_stop();
         reply_result(id, chassis_stop());
     } else if (strcmp(body, "DISARM") == 0 && *input == '\0') {
         nav_service_cancel(NAV_E_CANCELLED);
         aux_motor_stop_all();
+        m8010_diag_stop();
         const platform_err_t result = chassis_disarm();
         if (result == PLATFORM_ERR_OK) {
             host_controls_motion = false;
@@ -532,6 +601,8 @@ static void dispatch(char *body)
         } else reply_fault_page(id, (uint32_t)a[0], (unsigned)a[1]);
     } else if (strncmp(body, "AX", 2U) == 0) {
         auxiliary_request(id,body,input);
+    } else if (*body == 'R') {
+        rotation_request(id, body, input);
     } else if (strncmp(body, "NAV", 3U) == 0) {
         navigation_request(id, body, input);
     } else if (strcmp(body, "TUNE") == 0 && (*input == '\0' || strcmp(input, "TURN") == 0)) {
@@ -556,7 +627,8 @@ static void dispatch(char *body)
         reply_result(id, nav_service_is_busy() ? PLATFORM_ERR_BUSY : motion_request(body, input));
     } else if (strcmp(body, "JOG") == 0 || strcmp(body, "GOTO") == 0 ||
                strcmp(body, "TURN") == 0 || strcmp(body, "GOTOTURN") == 0 || strcmp(body, "GOTOYAW") == 0) {
-        const platform_err_t result = nav_service_is_busy() ? PLATFORM_ERR_BUSY : motion_request(body, input);
+        const platform_err_t result = nav_service_is_busy() || m8010_diag_busy() ?
+            PLATFORM_ERR_BUSY : motion_request(body, input);
         if (result == PLATFORM_ERR_OK) {
             host_controls_motion = true;
         }
@@ -621,6 +693,7 @@ void chassis_host_task(void *argument)
         for (unsigned count = 0U; count < HOST_RX_BUDGET && host_uart_read(&byte); ++count) {
             receive_byte(byte);
         }
+        m8010_diag_step();
         (void)osDelay(period);
     }
 }

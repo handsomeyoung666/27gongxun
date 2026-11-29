@@ -161,10 +161,12 @@ function render() {
   renderArmFeedback();
   renderMotors(live);
   queueMap();
-  window.NavClient.update({connected:live && !connecting,mode:status?.mode,phase:status?.phase,valid:status?.valid,manualBusy:busy || stopping>0,shutdown:status?.shutdown || window.StartFrameUI.isPending() || window.AuxMotors.isMoving()});
+  window.NavClient.update({connected:live && !connecting,mode:status?.mode,phase:status?.phase,valid:status?.valid,manualBusy:busy || stopping>0,shutdown:status?.shutdown || window.StartFrameUI.isPending() || window.AuxMotors.isMoving() || window.RotationAxis.isMoving()});
   window.StartFrameUI.update({...status,connected:live && !connecting,busy});
   if (coordinateBusy) el("arm").disabled=true;
-  window.AuxMotors.update({connected:live&&!connecting,navBusy:window.NavClient.isBusy()});
+  window.AuxMotors.update({connected:live&&!connecting,navBusy:window.NavClient.isBusy() || window.RotationAxis.isMoving()});
+  window.RotationAxis.update({connected:live&&!connecting,otherMotion:!!status?.phase ||
+    !!status?.shutdown || window.NavClient.isBusy() || window.AuxMotors.isMoving() || stopping>0});
 }
 
 function renderHeading(poseValid) {
@@ -318,6 +320,7 @@ async function startHostSession() {
   window.StartFrameUI.invalidate("新通信会话，请重新确认停车位置。");
   window.NavClient.sessionReset();
   window.AuxMotors.reset();
+  window.RotationAxis.reset();
   window.FaultDiagnostics.reset(true);
 }
 
@@ -642,6 +645,7 @@ window.StartFrameUI.bind({
   })
 });
 window.AuxMotors.bind({request:(...args)=>link.request(...args),log:text=>motorLog.event(text)});
+window.RotationAxis.bind({request:(...args)=>link.request(...args),log:text=>motorLog.event(text)});
 window.FaultDiagnostics.bind({request:(...args)=>link.request(...args),saved:snapshot=>{
   motorLog.fault(snapshot);renderMotors(Boolean(status));
   if(status?.mode===4&&status.error===snapshot.error)notice('最近故障：'+window.FaultDiagnostics.sources[snapshot.source]+(snapshot.slot===255?'':' · '+wheelNames[snapshot.slot]+'轮'),true);

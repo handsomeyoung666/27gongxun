@@ -46,6 +46,7 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     01_APP/app_main.c
     01_APP/chassis_host.c
+    01_APP/m8010_diag.c
     02_Service/chassis/chassis_service.c
     02_Service/aux_motor/aux_motor_service.c
     02_Service/chassis/mecanum.c
