@@ -68,6 +68,15 @@
 /** @brief 平移速度指令的减速斜率上限 也用于计算直线制动速度 单位毫米每平方秒 */
 #define CHASSIS_LINEAR_DECEL_MM_S2        400.0f
 
+/** @brief 直线末段沿线速度相对位置误差的比例上限 单位每秒 */
+#define CHASSIS_LINE_APPROACH_KP            5.0f
+
+/** @brief 直线末段直接朝目标点微调的位置范围 单位毫米 */
+#define CHASSIS_LINE_FINE_APPROACH_MM       1.0f
+
+/** @brief 直线横向纠偏的死区上限 单位毫米 */
+#define CHASSIS_CROSS_DEADBAND_MM           1.0f
+
 /** @brief 直线跟踪时横向纠偏速度上限 单位毫米每秒 */
 #define CHASSIS_CROSS_MAX_MM_S             80.0f
 
@@ -99,7 +108,10 @@
 #define CHASSIS_TURN_APPROACH_DEG_S        8.0f
 
 /** @brief 直线到点允许的平面距离误差 单位毫米 */
-#define CHASSIS_POSITION_TOL_MM            3.0f
+#define CHASSIS_POSITION_TOL_MM            0.1f
+
+/** @brief 位置容差内为停车过程预留的滞回上限 单位毫米 */
+#define CHASSIS_POSITION_HYSTERESIS_MM      1.0f
 
 /** @brief 直线到点允许的航向误差 单位度 */
 #define CHASSIS_YAW_TOL_DEG                3.0f

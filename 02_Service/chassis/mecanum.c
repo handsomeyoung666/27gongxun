@@ -168,34 +168,50 @@ static bool settled(mecanum_motion_t *motion, bool condition, bool new_feedback,
  * @param tuning 动作启动时采用的参数
  * @param motion 保存直线方向和目标位姿的动作状态
  * @param pose 当前世界系位姿
- * @param remaining_mm 距离位置容差边界的剩余距离 单位毫米
+ * @param position_error_mm 到目标点的平面距离 单位毫米
+ * @param remaining_mm 距离开始制动边界的剩余距离 单位毫米
  * @param yaw_error 目标平移航向与当前航向的最短角差 单位度
  * @return 世界系平移速度和目标角速度
  */
 static chassis_velocity_t line_target(const chassis_tuning_t *tuning, const mecanum_motion_t *motion,
-                                       chassis_pose_t pose, float remaining_mm, float yaw_error)
+                                       chassis_pose_t pose, float position_error_mm, float remaining_mm,
+                                       float yaw_error)
 {
     chassis_velocity_t target = {
         .wz_deg_s = clamp(yaw_error * tuning->yaw_kp,
                           fminf(tuning->turn_max, CHASSIS_HOLD_YAW_MAX_DEG_S))
     };
-    if (remaining_mm <= 0.0f) {
+    if (motion->line_braking) {
         return target;
     }
 
     const float dx = motion->target.x_mm - pose.x_mm;
     const float dy = motion->target.y_mm - pose.y_mm;
+    const float stop_speed = sqrtf(2.0f * tuning->linear_decel * remaining_mm);
+    if (position_error_mm <= CHASSIS_LINE_FINE_APPROACH_MM) {
+        /* 微调时直接消除位置差 保证低速指令不会被轮速量化为零 */
+        const float min_speed = MECANUM_PI * CHASSIS_WHEEL_DIAMETER_MM / 600.0f;
+        const float approach_speed = CHASSIS_LINE_APPROACH_KP * position_error_mm;
+        const float speed = fminf(tuning->linear_max, fmaxf(min_speed, fminf(stop_speed, approach_speed)));
+        target.vx_mm_s = speed * (dx / position_error_mm);
+        target.vy_mm_s = speed * (dy / position_error_mm);
+        return target;
+    }
+
     const float along = dx * motion->direction_x + dy * motion->direction_y;
     const float cross = -dx * motion->direction_y + dy * motion->direction_x;
-    /* 按剩余沿线距离计算制动上限 越过目标后沿原直线反向纠偏 */
-    const float braking_speed = sqrtf(2.0f * tuning->linear_decel * fabsf(along));
-    const float forward = copysignf(fminf(tuning->linear_max, braking_speed), along);
-    const float side = clamp(cross * tuning->cross_kp, CHASSIS_CROSS_MAX_MM_S);
+    /* 末段随沿线误差收小速度 让目标点附近的速度也受到比例限速 */
+    const float along_distance = fabsf(along);
+    const float braking_speed = sqrtf(2.0f * tuning->linear_decel * along_distance);
+    const float approach_speed = CHASSIS_LINE_APPROACH_KP * along_distance;
+    const float forward = copysignf(fminf(tuning->linear_max, fminf(braking_speed, approach_speed)), along);
+    const float deadband = fminf(CHASSIS_CROSS_DEADBAND_MM, 0.25f * position_error_mm);
+    const float cross_error = copysignf(fmaxf(fabsf(cross) - deadband, 0.0f), cross);
+    const float side = clamp(cross_error * tuning->cross_kp, CHASSIS_CROSS_MAX_MM_S);
     target.vx_mm_s = forward * motion->direction_x - side * motion->direction_y;
     target.vy_mm_s = forward * motion->direction_y + side * motion->direction_x;
     const float speed = hypotf(target.vx_mm_s, target.vy_mm_s);
-    /* 按到位容差边界限制合速度 同时约束越过目标后的反向纠偏 */
-    const float stop_speed = sqrtf(2.0f * tuning->linear_decel * remaining_mm);
+    /* 按开始制动的边界限制合速度 同时约束越过目标后的反向纠偏 */
     const float speed_limit = fminf(tuning->linear_max, stop_speed);
     if (speed > speed_limit) {
         const float scale = speed_limit / speed;
@@ -213,19 +229,30 @@ bool mecanum_motion_step(const chassis_tuning_t *tuning, mecanum_motion_t *motio
         hypotf(measured.vx_mm_s, measured.vy_mm_s) <= tuning->stop_linear;
     const bool rotation_stopped = fabsf(measured.wz_deg_s) <= tuning->stop_angular;
     if (motion->phase == CHASSIS_MOTION_LINE) {
-        const float remaining_mm = hypotf(motion->target.x_mm - pose.x_mm,
-                                          motion->target.y_mm - pose.y_mm) - tuning->position_tol;
-        const bool at_position = remaining_mm <= 0.0f;
+        const float position_error_mm = hypotf(motion->target.x_mm - pose.x_mm,
+                                                motion->target.y_mm - pose.y_mm);
+        const float hysteresis_mm = fminf(CHASSIS_POSITION_HYSTERESIS_MM, 0.25f * tuning->position_tol);
+        const float remaining_mm = position_error_mm - (tuning->position_tol - hysteresis_mm);
+        const bool at_position = position_error_mm <= tuning->position_tol;
+        const bool translation_command_zero = motion->world_command.vx_mm_s == 0.0f &&
+                                              motion->world_command.vy_mm_s == 0.0f;
+        /* 在容差内留出停车滞回 超出容差时等新反馈确认停稳再纠偏 */
+        if (remaining_mm <= 0.0f) {
+            motion->line_braking = true;
+        } else if (!at_position && new_feedback &&
+                   translation_stopped && translation_command_zero) {
+            motion->line_braking = false;
+        }
         const float yaw_error = mecanum_wrap_deg(motion->target.yaw_deg - pose.yaw_deg);
-        const bool line_stopped = at_position && translation_stopped && rotation_stopped &&
-                                  fabsf(yaw_error) <= tuning->yaw_tol;
+        const bool line_stopped = motion->line_braking && at_position && translation_command_zero &&
+                                  translation_stopped && rotation_stopped && fabsf(yaw_error) <= tuning->yaw_tol;
         const mecanum_turn_goal_t next_turn = motion->next_turn;
         const bool turns_next = next_turn.absolute || next_turn.angle_deg != 0.0f;
         /* 组合动作收到一组满足条件的新反馈就切换 独立直线动作等待多组确认 */
         if (!settled(motion, line_stopped, new_feedback,
                      turns_next ? 1U : (unsigned)tuning->settle)) {
             motion->world_command = mecanum_ramp(tuning, motion->world_command,
-                line_target(tuning, motion, pose, remaining_mm, yaw_error), dt_s);
+                line_target(tuning, motion, pose, position_error_mm, remaining_mm, yaw_error), dt_s);
             const float yaw = pose.yaw_deg * MECANUM_RAD_PER_DEG;
             const float c = cosf(yaw);
             const float s = sinf(yaw);

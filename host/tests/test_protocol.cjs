@@ -13,7 +13,9 @@ async function upload(id,scene){await req(N.begin(id,scene));for(const [i,o] of 
  assert.equal((await req('HELLO','HELLO')).length,3);await raw('PING',0);
  assert.deepEqual(await req('NAVPOLICY','NAVPOLICY'),[2]);
  assert.deepEqual(await req('NAVINFO','NAVINFO'),[3,...N.halves(N.mapChecksum(P.defaultScene())),64,8,1,9,66]);
- assert.equal((await req('TUNE TURN','TUNE')).length,15);assert.equal((await req('LIMITS TURN','LIMITS')).length,30);
+ const tuning=await req('TUNE TURN','TUNE'),bounds=await req('LIMITS TURN','LIMITS');
+ assert.equal(tuning.length,15);assert.equal(bounds.length,30);
+ assert.equal(tuning[8],100);assert.equal(bounds[16],100);
  const cases=[[],[{id:1,x:1650,y:1200,r:25}],[{id:1,x:1200,y:1200,r:25}],[{id:1,x:2105,y:1200,r:25}],
  [{id:1,x:1020,y:1280,r:5}],[{id:1,x:1020,y:1280,r:5},{id:2,x:2105,y:2120,r:25},{id:3,x:2105,y:340,r:25}],
  [{id:1,x:440,y:1600,r:25},{id:2,x:1170,y:1550,r:25}],[{id:1,x:650,y:650,r:25}]];

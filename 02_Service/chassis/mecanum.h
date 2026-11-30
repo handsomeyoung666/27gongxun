@@ -31,6 +31,7 @@ typedef struct {
     mecanum_turn_goal_t next_turn;      /* 直线结束后的转弯目标 */
     chassis_velocity_t world_command;  /* 上一拍的世界系平移速度和角速度 转弯时只有角速度 */
     unsigned settled_samples;          /* 连续满足停稳条件的新反馈数 */
+    bool line_braking;                  /* 直线进入到位范围后正在停车 */
 } mecanum_motion_t;
 
 /**

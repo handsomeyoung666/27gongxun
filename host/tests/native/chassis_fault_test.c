@@ -61,6 +61,95 @@ static void replay_log(unsigned row){
  assert(fabsf(state.velocity.vx_mm_s-expected/0.024f)<0.1f);
  for(unsigned i=0;i<4;i++)assert(last_raw[i]==wheels[i].position_raw&&last_position_ms[i]==wheels[i].position_ms);
 }
+static void check_line_stop(float direction_x, float direction_y)
+{
+ chassis_tuning_t tuning = configured_tuning;
+ tuning.position_tol = 3.0f;
+ const chassis_pose_t start = {0};
+ const chassis_velocity_t stopped = {0};
+ const chassis_velocity_t moving = {20.0f * direction_x, 20.0f * direction_y, 0.0f};
+ const mecanum_turn_goal_t no_turn = {0};
+ mecanum_motion_t line;
+ chassis_velocity_t cmd;
+ const float dt = 0.02f;
+ const float target = 100.0f;
+ mecanum_start_line(&line, start, target * direction_x, target * direction_y, 0.0f, no_turn);
+
+ /* Small perpendicular errors on both sides produce no correction during travel. */
+ for (int sign = -1; sign <= 1; sign += 2) {
+  const float offset = 0.8f * (float)sign;
+  const chassis_pose_t noisy = {50.0f * direction_x - offset * direction_y,
+                                50.0f * direction_y + offset * direction_x, 0.0f};
+  assert(!mecanum_motion_step(&tuning, &line, noisy, moving, true, dt, &cmd));
+  assert(fabsf(-cmd.vx_mm_s * direction_y + cmd.vy_mm_s * direction_x) < 0.001f);
+ }
+ const chassis_pose_t off_line = {50.0f * direction_x - 5.0f * direction_y,
+                                  50.0f * direction_y + 5.0f * direction_x, 0.0f};
+ assert(!mecanum_motion_step(&tuning, &line, off_line, moving, true, dt, &cmd));
+ assert(-cmd.vx_mm_s * direction_y + cmd.vy_mm_s * direction_x < -0.1f);
+
+ /* Approach at the terminal speed, then cross the braking threshold while stopping. */
+ const chassis_pose_t approach = {96.0f * direction_x, 96.0f * direction_y, 0.0f};
+ for (unsigned i = 0; i < 5; ++i) {
+  assert(!mecanum_motion_step(&tuning, &line, approach, moving, true, dt, &cmd));
+ }
+ assert(fabsf(hypotf(cmd.vx_mm_s, cmd.vy_mm_s) - 20.0f) < 0.01f);
+ const chassis_pose_t inside = {97.9f * direction_x, 97.9f * direction_y, 0.0f};
+ const chassis_pose_t small_overshoot = {102.9f * direction_x, 102.9f * direction_y, 0.0f};
+ assert(!mecanum_motion_step(&tuning, &line, inside, moving, true, dt, &cmd));
+ for (unsigned i = 0; i < 4; ++i) {
+  assert(!mecanum_motion_step(&tuning, &line, small_overshoot, moving, true, dt, &cmd));
+  assert(cmd.vx_mm_s * direction_x + cmd.vy_mm_s * direction_y >= 0.0f);
+ }
+ assert(cmd.vx_mm_s == 0.0f && cmd.vy_mm_s == 0.0f);
+
+ mecanum_motion_t large_drift = line;
+ const chassis_pose_t outside = {106.0f * direction_x, 106.0f * direction_y, 0.0f};
+ assert(!mecanum_motion_step(&tuning, &large_drift, outside, moving, true, dt, &cmd));
+ assert(cmd.vx_mm_s == 0.0f && cmd.vy_mm_s == 0.0f);
+ assert(!mecanum_motion_step(&tuning, &large_drift, outside, stopped, false, dt, &cmd));
+ assert(cmd.vx_mm_s == 0.0f && cmd.vy_mm_s == 0.0f);
+ assert(!mecanum_motion_step(&tuning, &large_drift, outside, stopped, true, dt, &cmd));
+ assert(cmd.vx_mm_s * direction_x + cmd.vy_mm_s * direction_y < 0.0f);
+
+ for (unsigned i = 1; i <= (unsigned)tuning.settle; ++i) {
+  const chassis_pose_t pose = i % 2 == 0 ? inside : small_overshoot;
+  const bool done = mecanum_motion_step(&tuning, &line, pose, stopped, true, dt, &cmd);
+  assert(done == (i == (unsigned)tuning.settle));
+  assert(cmd.vx_mm_s == 0.0f && cmd.vy_mm_s == 0.0f);
+ }
+}
+
+static void check_fine_stop(chassis_pose_t pose)
+{
+ const chassis_tuning_t tuning = configured_tuning;
+ const chassis_velocity_t stopped = {0};
+ const float dt = CHASSIS_PERIOD_MS * 0.001f;
+ const float wheel_mm_s_per_unit = 3.14159265358979323846f * CHASSIS_WHEEL_DIAMETER_MM / 600.0f;
+ const mecanum_turn_goal_t no_turn = {0};
+ mecanum_motion_t line;
+ chassis_velocity_t command;
+ mecanum_start_line(&line, (chassis_pose_t){-100.0f, 0.0f, 0.0f}, 0.0f, 0.0f, 0.0f, no_turn);
+
+ chassis_velocity_t measured = stopped;
+ for (unsigned i = 0; i < 100; ++i) {
+  if (mecanum_motion_step(&tuning, &line, pose, measured, true, dt, &command)) {
+   assert(hypotf(pose.x_mm, pose.y_mm) <= 0.1f);
+   return;
+  }
+  int16_t wheel_speed_x10[MECANUM_WHEEL_COUNT];
+  float wheel_mm_s[MECANUM_WHEEL_COUNT];
+  mecanum_inverse(command, wheel_speed_x10);
+  for (unsigned wheel = 0; wheel < MECANUM_WHEEL_COUNT; ++wheel) {
+   wheel_mm_s[wheel] = wheel_speed_x10[wheel] * wheel_mm_s_per_unit;
+  }
+  const mecanum_delta_t speed = mecanum_forward(wheel_mm_s);
+  measured = (chassis_velocity_t){speed.dx_mm, speed.dy_mm, speed.dyaw_deg};
+  mecanum_integrate(&pose, (mecanum_delta_t){speed.dx_mm * dt, speed.dy_mm * dt, speed.dyaw_deg * dt});
+ }
+ assert(!"Fine motion did not settle");
+}
+
 int main(int argc,char **argv){
  assert(argc==2);boot_ready();unsigned queries=flags_queries;
  if(!strcmp(argv[1],"planned-heading")){
@@ -83,7 +172,20 @@ int main(int argc,char **argv){
   assert(!mecanum_motion_step(&active_tuning,&example,(chassis_pose_t){100,0,5.0f},stopped,true,0.02f,&cmd));
   assert(example.phase==CHASSIS_MOTION_LINE&&cmd.wz_deg_s<0.0f);
   assert(!mecanum_motion_step(&active_tuning,&example,(chassis_pose_t){100,0,0},stopped,true,0.02f,&cmd));
+  assert(example.phase==CHASSIS_MOTION_LINE&&cmd.vx_mm_s==0.0f&&cmd.vy_mm_s==0.0f);
+  assert(!mecanum_motion_step(&active_tuning,&example,(chassis_pose_t){100,0,0},stopped,true,0.02f,&cmd));
   assert(example.phase==CHASSIS_MOTION_TURN&&example.target.yaw_deg==90.0f&&cmd.wz_deg_s>0.0f);
+ }else if(!strcmp(argv[1],"line-stop")){
+  check_line_stop(1.0f, 0.0f);
+  check_line_stop(0.0f, 1.0f);
+  assert(configured_tuning.position_tol == 0.1f);
+  assert(chassis_set_tuning(&configured_tuning) == PLATFORM_ERR_OK);
+  chassis_tuning_t too_small = configured_tuning;
+  too_small.position_tol = 0.09f;
+  assert(chassis_set_tuning(&too_small) == PLATFORM_ERR_PARAM);
+  check_fine_stop((chassis_pose_t){-0.11f, 0.0f, 0.0f});
+  check_fine_stop((chassis_pose_t){0.0f, 0.11f, 0.0f});
+  check_fine_stop((chassis_pose_t){0.08f, 0.08f, 0.0f});
  }else if(!strcmp(argv[1],"large-count")){
   move();fake_wheels[2].position_raw+=100000;step();
   chassis_status_t s=current();assert(s.mode==CHASSIS_READY&&s.last_error==0&&s.fault.sequence==0&&s.odom_valid);
