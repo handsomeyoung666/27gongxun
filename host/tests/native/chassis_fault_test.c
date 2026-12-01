@@ -73,7 +73,8 @@ static void check_line_stop(float direction_x, float direction_y)
  chassis_velocity_t cmd;
  const float dt = 0.02f;
  const float target = 100.0f;
- mecanum_start_line(&line, start, target * direction_x, target * direction_y, 0.0f, no_turn);
+ mecanum_start_line(&line, start, target * direction_x, target * direction_y, 0.0f, no_turn,
+                    (unsigned)tuning.settle);
 
  /* Small perpendicular errors on both sides produce no correction during travel. */
  for (int sign = -1; sign <= 1; sign += 2) {
@@ -129,7 +130,8 @@ static void check_fine_stop(chassis_pose_t pose)
  const mecanum_turn_goal_t no_turn = {0};
  mecanum_motion_t line;
  chassis_velocity_t command;
- mecanum_start_line(&line, (chassis_pose_t){-100.0f, 0.0f, 0.0f}, 0.0f, 0.0f, 0.0f, no_turn);
+ mecanum_start_line(&line, (chassis_pose_t){-100.0f, 0.0f, 0.0f}, 0.0f, 0.0f, 0.0f, no_turn,
+                    (unsigned)tuning.settle);
 
  chassis_velocity_t measured = stopped;
  for (unsigned i = 0; i < 100; ++i) {
@@ -158,23 +160,42 @@ int main(int argc,char **argv){
   assert(current().odom_valid&&current().world_pose_set);
   assert(chassis_move_to(100,0)==PLATFORM_ERR_OK);step();
   assert(motion.target.yaw_deg==5.0f&&fabsf(velocity_command.wz_deg_s)<0.01f);
+  assert(motion.required_settle_samples==(unsigned)configured_tuning.settle);
   assert(chassis_stop()==PLATFORM_ERR_OK);step();
 
   assert(chassis_follow_segment(100,0,0,false,0)==PLATFORM_ERR_OK);step();
   assert(motion.target.yaw_deg==0.0f&&velocity_command.vx_mm_s>0.0f&&velocity_command.wz_deg_s<0.0f);
+  mecanum_motion_t example=motion;
+  chassis_velocity_t cmd;
+  const chassis_velocity_t stopped={0};
+  const chassis_pose_t aligned={100,0,0};
+  for(unsigned i=0;i<4;++i){
+   assert(!mecanum_motion_step(&active_tuning,&example,aligned,stopped,false,0.02f,&cmd));
+  }
+  assert(cmd.vx_mm_s==0.0f&&cmd.vy_mm_s==0.0f);
+  assert(mecanum_motion_step(&active_tuning,&example,aligned,stopped,true,0.02f,&cmd));
   assert(chassis_stop()==PLATFORM_ERR_OK);step();
 
   assert(chassis_follow_segment(100,0,0,true,90.0f)==PLATFORM_ERR_OK);step();
   assert(motion.phase==CHASSIS_MOTION_LINE&&motion.target.yaw_deg==0.0f&&motion.next_turn.angle_deg==90.0f);
-  mecanum_motion_t example=motion;
-  chassis_velocity_t cmd;
-  const chassis_velocity_t stopped={0};
+  example=motion;
   assert(!mecanum_motion_step(&active_tuning,&example,(chassis_pose_t){100,0,5.0f},stopped,true,0.02f,&cmd));
   assert(example.phase==CHASSIS_MOTION_LINE&&cmd.wz_deg_s<0.0f);
   assert(!mecanum_motion_step(&active_tuning,&example,(chassis_pose_t){100,0,0},stopped,true,0.02f,&cmd));
   assert(example.phase==CHASSIS_MOTION_LINE&&cmd.vx_mm_s==0.0f&&cmd.vy_mm_s==0.0f);
   assert(!mecanum_motion_step(&active_tuning,&example,(chassis_pose_t){100,0,0},stopped,true,0.02f,&cmd));
   assert(example.phase==CHASSIS_MOTION_TURN&&example.target.yaw_deg==90.0f&&cmd.wz_deg_s>0.0f);
+  const chassis_pose_t turned={100,0,90.0f};
+  const chassis_velocity_t still_turning={.wz_deg_s=active_tuning.stop_angular+1.0f};
+  assert(!mecanum_motion_step(&active_tuning,&example,(chassis_pose_t){100,0,89.0f},stopped,true,0.02f,&cmd));
+  assert(!mecanum_motion_step(&active_tuning,&example,turned,still_turning,true,0.02f,&cmd));
+  assert(!mecanum_motion_step(&active_tuning,&example,turned,stopped,false,0.02f,&cmd));
+  assert(mecanum_motion_step(&active_tuning,&example,turned,stopped,true,0.02f,&cmd));
+  assert(cmd.vx_mm_s==0.0f&&cmd.vy_mm_s==0.0f&&cmd.wz_deg_s==0.0f);
+
+  assert(chassis_stop()==PLATFORM_ERR_OK);step();
+  assert(chassis_turn_90(CHASSIS_LEFT)==PLATFORM_ERR_OK);step();
+  assert(motion.phase==CHASSIS_MOTION_TURN&&motion.required_settle_samples==(unsigned)configured_tuning.settle);
  }else if(!strcmp(argv[1],"line-stop")){
   check_line_stop(1.0f, 0.0f);
   check_line_stop(0.0f, 1.0f);

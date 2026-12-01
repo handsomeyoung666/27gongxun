@@ -20,6 +20,7 @@ typedef struct {
 typedef struct {
     float angle_deg; /* 相对转角或世界系目标航向 */
     bool absolute;   /* 使用世界系目标航向 */
+    unsigned settle_samples; /* 转弯到位所需的停稳反馈组数 */
 } mecanum_turn_goal_t;
 
 /** @brief 直线和原地转弯共用的动作状态 */
@@ -31,6 +32,7 @@ typedef struct {
     mecanum_turn_goal_t next_turn;      /* 直线结束后的转弯目标 */
     chassis_velocity_t world_command;  /* 上一拍的世界系平移速度和角速度 转弯时只有角速度 */
     unsigned settled_samples;          /* 连续满足停稳条件的新反馈数 */
+    unsigned required_settle_samples;  /* 当前阶段要求的停稳反馈组数 */
     bool line_braking;                  /* 直线进入到位范围后正在停车 */
 } mecanum_motion_t;
 
@@ -81,17 +83,21 @@ chassis_velocity_t mecanum_ramp(const chassis_tuning_t *tuning, chassis_velocity
  * @param y_mm 目标世界系 Y 坐标 单位毫米
  * @param travel_yaw_deg 平移过程要保持的世界系航向 单位度
  * @param after 到点后的转弯目标 相对零度表示只执行直线
+ * @param settle_samples 直线结束所需的连续停稳反馈组数
  */
 void mecanum_start_line(mecanum_motion_t *motion, chassis_pose_t pose,
-                         float x_mm, float y_mm, float travel_yaw_deg, mecanum_turn_goal_t after);
+                         float x_mm, float y_mm, float travel_yaw_deg, mecanum_turn_goal_t after,
+                         unsigned settle_samples);
 
 /**
  * @brief 记录相对当前航向九十度的原地转弯目标
  * @param motion 待初始化的动作状态
  * @param pose 转弯起始世界系位姿
  * @param dir 左转或右转
+ * @param settle_samples 转弯结束所需的连续停稳反馈组数
  */
-void mecanum_start_turn(mecanum_motion_t *motion, chassis_pose_t pose, chassis_turn_t dir);
+void mecanum_start_turn(mecanum_motion_t *motion, chassis_pose_t pose, chassis_turn_t dir,
+                        unsigned settle_samples);
 
 /**
  * @brief 计算当前动作的一拍速度并处理阶段切换

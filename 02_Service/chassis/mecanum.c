@@ -111,7 +111,8 @@ chassis_velocity_t mecanum_ramp(const chassis_tuning_t *tuning, chassis_velocity
 }
 
 void mecanum_start_line(mecanum_motion_t *motion, chassis_pose_t pose,
-                         float x_mm, float y_mm, float travel_yaw_deg, mecanum_turn_goal_t after)
+                         float x_mm, float y_mm, float travel_yaw_deg, mecanum_turn_goal_t after,
+                         unsigned settle_samples)
 {
     const float dx = x_mm - pose.x_mm;
     const float dy = y_mm - pose.y_mm;
@@ -121,7 +122,8 @@ void mecanum_start_line(mecanum_motion_t *motion, chassis_pose_t pose,
         .target = {x_mm, y_mm, mecanum_wrap_deg(travel_yaw_deg)},
         .direction_x = length > 0.0f ? dx / length : 1.0f,
         .direction_y = length > 0.0f ? dy / length : 0.0f,
-        .next_turn = after
+        .next_turn = after,
+        .required_settle_samples = settle_samples
     };
 }
 
@@ -130,18 +132,22 @@ void mecanum_start_line(mecanum_motion_t *motion, chassis_pose_t pose,
  * @param motion 待初始化的动作状态
  * @param pose 转弯起始位姿
  * @param yaw_deg 世界系目标航向 单位度
+ * @param settle_samples 转弯结束所需的连续停稳反馈组数
  */
-static void start_turn_to_heading(mecanum_motion_t *motion, chassis_pose_t pose, float yaw_deg)
+static void start_turn_to_heading(mecanum_motion_t *motion, chassis_pose_t pose, float yaw_deg,
+                                   unsigned settle_samples)
 {
     *motion = (mecanum_motion_t){
         .phase = CHASSIS_MOTION_TURN,
-        .target = {pose.x_mm, pose.y_mm, mecanum_wrap_deg(yaw_deg)}
+        .target = {pose.x_mm, pose.y_mm, mecanum_wrap_deg(yaw_deg)},
+        .required_settle_samples = settle_samples
     };
 }
 
-void mecanum_start_turn(mecanum_motion_t *motion, chassis_pose_t pose, chassis_turn_t dir)
+void mecanum_start_turn(mecanum_motion_t *motion, chassis_pose_t pose, chassis_turn_t dir,
+                        unsigned settle_samples)
 {
-    start_turn_to_heading(motion, pose, pose.yaw_deg + (float)dir * 90.0f);
+    start_turn_to_heading(motion, pose, pose.yaw_deg + (float)dir * 90.0f, settle_samples);
 }
 
 /**
@@ -149,18 +155,16 @@ void mecanum_start_turn(mecanum_motion_t *motion, chassis_pose_t pose, chassis_t
  * @param motion 当前动作状态
  * @param condition 本拍是否满足全部停稳条件
  * @param new_feedback 本拍是否更新了里程计
- * @param required_samples 判定停稳所需的样本数
  * @return 是否达到停稳所需的样本数
  */
-static bool settled(mecanum_motion_t *motion, bool condition, bool new_feedback,
-                     unsigned required_samples)
+static bool settled(mecanum_motion_t *motion, bool condition, bool new_feedback)
 {
     if (!condition) {
         motion->settled_samples = 0U;
     } else if (new_feedback) {
         ++motion->settled_samples;
     }
-    return motion->settled_samples >= required_samples;
+    return motion->settled_samples >= motion->required_settle_samples;
 }
 
 /**
@@ -248,9 +252,7 @@ bool mecanum_motion_step(const chassis_tuning_t *tuning, mecanum_motion_t *motio
                                   translation_stopped && rotation_stopped && fabsf(yaw_error) <= tuning->yaw_tol;
         const mecanum_turn_goal_t next_turn = motion->next_turn;
         const bool turns_next = next_turn.absolute || next_turn.angle_deg != 0.0f;
-        /* 组合动作收到一组满足条件的新反馈就切换 独立直线动作等待多组确认 */
-        if (!settled(motion, line_stopped, new_feedback,
-                     turns_next ? 1U : (unsigned)tuning->settle)) {
+        if (!settled(motion, line_stopped, new_feedback)) {
             motion->world_command = mecanum_ramp(tuning, motion->world_command,
                 line_target(tuning, motion, pose, position_error_mm, remaining_mm, yaw_error), dt_s);
             const float yaw = pose.yaw_deg * MECANUM_RAD_PER_DEG;
@@ -267,7 +269,7 @@ bool mecanum_motion_step(const chassis_tuning_t *tuning, mecanum_motion_t *motio
             return true;
         }
         const float target_yaw = next_turn.absolute ? next_turn.angle_deg : pose.yaw_deg + next_turn.angle_deg;
-        start_turn_to_heading(motion, pose, target_yaw);
+        start_turn_to_heading(motion, pose, target_yaw, next_turn.settle_samples);
     }
 
     /* 使用最短角差确定转向 在到位容差内累计停稳样本 */
@@ -275,8 +277,7 @@ bool mecanum_motion_step(const chassis_tuning_t *tuning, mecanum_motion_t *motio
     const float error_magnitude = fabsf(yaw_error);
     const float remaining_angle = error_magnitude - tuning->turn_yaw_tol;
     const bool at_heading = remaining_angle <= 0.0f;
-    if (settled(motion, at_heading && translation_stopped && rotation_stopped,
-                new_feedback, (unsigned)tuning->settle)) {
+    if (settled(motion, at_heading && translation_stopped && rotation_stopped, new_feedback)) {
         *command = (chassis_velocity_t){0};
         return true;
     }

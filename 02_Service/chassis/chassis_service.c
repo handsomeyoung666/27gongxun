@@ -28,7 +28,7 @@ typedef struct {
     chassis_velocity_t velocity;  /* 手动模式下的车体系速度 */
     chassis_turn_t dir;           /* 相对转弯方向 组合动作中零表示使用世界系目标航向 */
     float travel_yaw_deg;         /* 导航要求平移时保持的世界系航向 */
-    bool use_travel_yaw;          /* 普通点到点默认保持底盘接管时的航向 */
+    bool navigation;              /* 导航路段使用规划航向和单组停稳确认 */
 } request_t;
 
 /** @brief 当前轮使能流程的查询和确认状态 */
@@ -659,16 +659,20 @@ static void apply_request(request_t request, uint32_t now)
         velocity_target = request.velocity;
         state.phase = CHASSIS_MOTION_VELOCITY;
     } else if (request.kind == TURN) {
-        mecanum_start_turn(&motion, state.pose, request.dir);
+        mecanum_start_turn(&motion, state.pose, request.dir, (unsigned)active_tuning.settle);
         state.phase = CHASSIS_MOTION_TURN;
     } else {
         const bool absolute = request.kind == LINE_THEN_TURN && request.dir == 0;
+        const unsigned settle_samples = request.navigation ? 1U : (unsigned)active_tuning.settle;
         const mecanum_turn_goal_t after = {
             .absolute = absolute,
-            .angle_deg = absolute ? request.pose.yaw_deg : (float)request.dir * 90.0f
+            .angle_deg = absolute ? request.pose.yaw_deg : (float)request.dir * 90.0f,
+            .settle_samples = settle_samples
         };
-        const float travel_yaw = request.use_travel_yaw ? request.travel_yaw_deg : state.pose.yaw_deg;
-        mecanum_start_line(&motion, state.pose, request.pose.x_mm, request.pose.y_mm, travel_yaw, after);
+        const float travel_yaw = request.navigation ? request.travel_yaw_deg : state.pose.yaw_deg;
+        const unsigned line_settle_samples = request.kind == LINE_THEN_TURN ? 1U : settle_samples;
+        mecanum_start_line(&motion, state.pose, request.pose.x_mm, request.pose.y_mm, travel_yaw, after,
+                           line_settle_samples);
         state.phase = CHASSIS_MOTION_LINE;
     }
     command_ms = now;
@@ -973,7 +977,7 @@ platform_err_t chassis_follow_segment(float x_mm, float y_mm, float travel_yaw_d
         .kind = turn_at_end ? LINE_THEN_TURN : LINE,
         .pose = {x_mm, y_mm, turn_at_end ? mecanum_wrap_deg(end_yaw_deg) : 0.0f},
         .travel_yaw_deg = travel_yaw_deg,
-        .use_travel_yaw = true
+        .navigation = true
     });
 }
 
