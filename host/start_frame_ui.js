@@ -36,9 +36,7 @@
     const kind=mode(),label=kind==='map'?'地图':kind==='local'?'局部':'里程计';
     document.querySelector('label[for="target-x"]').firstChild.nodeValue=`${label} X `;
     document.querySelector('label[for="target-y"]').firstChild.nodeValue=`${label} Y `;
-    document.querySelector('label[for="target-yaw"]').firstChild.nodeValue=`${label}航向 `;
-    $('target-yaw').title=kind==='local'?'局部 X 正方向为 0°，朝局部 Y 正方向为正；将按出发区换算。':kind==='map'?'地图 X 正方向为 0°，逆时针为正。':'里程计初始车头为 0°，逆时针为正。';
-    $('target-frame-hint').textContent=kind==='odom'?'直接使用 MCU 坐标。':!valid()?'请先确认当前出发区的停车位置。':kind==='local'?`${p.name}；航向从局部 +X 朝 +Y 为正。`:'地图 X→ / Y↑；航向逆时针为正。';
+    $('target-frame-hint').textContent=kind==='odom'?'直接使用 MCU 坐标。':!valid()?'请先确认当前出发区的停车位置。':kind==='local'?`${p.name}局部坐标。`:'地图 X→ / Y↑。';
     if(available){
       const o={x:live.pose[0],y:live.pose[1]},l=F.odomToLocal(calibrated,o),m=F.odomToMap(calibrated,o);
       $('start-frame-pose').textContent=`局部 X ${l.x.toFixed(1)} / Y ${l.y.toFixed(1)} · 地图 X ${m.x.toFixed(1)} / Y ${m.y.toFixed(1)} mm`;
@@ -73,10 +71,10 @@
     pending.acked=true;update(live);hooks.refresh();
     return confirmed;
   }
-  function target(x,y,yaw){
+  function target(x,y){
     const kind=mode();if(!canTarget())throw new Error('请先确认出发区停车位置，再使用局部或地图目标');
-    const point={x,y},result=kind==='map'?F.mapToOdom(calibrated,point):kind==='local'?F.localToOdom(calibrated,point):point;
-    return {...result,yaw:yaw===null?null:kind==='map'?F.mapYawToOdom(calibrated,yaw):kind==='local'?F.localYawToOdom(calibrated,yaw):yaw};
+    const point={x,y};
+    return kind==='map'?F.mapToOdom(calibrated,point):kind==='local'?F.localToOdom(calibrated,point):point;
   }
   $('start-apply').addEventListener('click',()=>void apply());
   $('start-forget').addEventListener('click',()=>{invalidate();hooks?.refresh();});

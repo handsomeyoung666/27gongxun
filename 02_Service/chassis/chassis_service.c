@@ -18,7 +18,7 @@ _Static_assert(CHASSIS_ODOM_MIN_WINDOW_MS > 0U && CHASSIS_ODOM_MIN_WINDOW_MS < C
                "Odometry window must be positive and shorter than feedback timeout");
 
 typedef enum {
-    NONE, ARM, STOP, DISARM, SET_POSE, VELOCITY, LINE, TURN, LINE_THEN_TURN
+    NONE, ARM, STOP, DISARM, SET_POSE, VELOCITY, LINE, TURN
 } request_kind_t;
 
 /** @brief 底盘任务信箱中的单条请求 */
@@ -26,9 +26,10 @@ typedef struct {
     request_kind_t kind;          /* 请求类型 */
     chassis_pose_t pose;          /* 目标位姿或里程计重置位姿 */
     chassis_velocity_t velocity;  /* 手动模式下的车体系速度 */
-    chassis_turn_t dir;           /* 相对转弯方向 组合动作中零表示使用世界系目标航向 */
+    chassis_turn_t dir;           /* 单独原地转弯的方向 */
     float travel_yaw_deg;         /* 导航要求平移时保持的世界系航向 */
-    bool navigation;              /* 导航路段使用规划航向和单组停稳确认 */
+    bool navigation;             /* 导航路段使用规划航向和单组停稳确认 */
+    bool turn_at_end;            /* 到点停稳后转到 pose.yaw_deg */
 } request_t;
 
 /** @brief 当前轮使能流程的查询和确认状态 */
@@ -46,7 +47,6 @@ static chassis_status_t state = {
     .mode = CHASSIS_BOOT, .shutdown_pending = true, .arm_failed_slot = CHASSIS_ARM_NO_FAILED_SLOT
 };
 static bsp_zdt_state_t wheels[MECANUM_WHEEL_COUNT];
-static uint8_t wheel_events[MECANUM_WHEEL_COUNT];
 static mecanum_motion_t motion;
 static chassis_velocity_t velocity_target, velocity_command;
 /* 接纳整组轮位反馈后统一推进各轮积分基准 */
@@ -54,8 +54,7 @@ static uint32_t position_used[MECANUM_WHEEL_COUNT];
 static int64_t last_raw[MECANUM_WHEEL_COUNT];
 static uint32_t last_position_ms[MECANUM_WHEEL_COUNT];
 static uint32_t sample_ms, last_step_ms, command_ms; /* 最近一组轮位时间 控制周期时间 动作命令时间 */
-static uint8_t feedback_failed_slot;
-static bool fault_incident_active; /* 本次故障已冻结快照 四轮重新使能后清除 */
+static bool fault_incident_active; /* 本次故障已记录 四轮重新使能后清除 */
 static arm_check_t arm;
 static bool baseline, can_started, imu_started, imu_aligned;
 static uint32_t imu_yaw_sequence;
@@ -74,7 +73,7 @@ static request_t pending;
 static request_kind_t urgent;
 static bool processing_request;
 static bool cancelled_pending_action;
-static chassis_tuning_t active_tuning; /* 动作请求出队时锁定的运行参数 */
+/* 请求待处理、刚出队或动作运行时禁止写入 运动控制直接读取这份参数 */
 static chassis_tuning_t configured_tuning = {
 #define CHASSIS_TUNING_FIELD(name, initial, min, max) .name = initial,
 #include "chassis_tuning_fields.def"
@@ -98,44 +97,12 @@ static bool shutdown_pending(void)
 
 static bool is_action(request_kind_t kind)
 {
-    return kind == VELOCITY || kind == LINE || kind == TURN || kind == LINE_THEN_TURN;
+    return kind == VELOCITY || kind == LINE || kind == TURN;
 }
 
-/**
- * @brief 保存轮位和 IMU 航向诊断快照
- * @param imu 本轮读取的 IMU 快照
- */
-static void snapshot_diagnostics(const bsp_imu_state_t *imu)
+/** @brief 发布底盘状态 故障停机期间丢弃普通待处理请求 */
+static void publish_state(void)
 {
-    const uint32_t now = core_can_get_tick_ms();
-    state.diagnostics.time_ms = now;
-    state.diagnostics.imu_yaw_deg = imu->yaw_deg;
-    state.diagnostics.imu_yaw_age_ms = imu->yaw_valid ? now - imu->yaw_ms : UINT32_MAX;
-    state.diagnostics.imu_yaw_aligned = imu_aligned &&
-                                       state.diagnostics.imu_yaw_age_ms < CHASSIS_IMU_MAX_AGE_MS;
-    for (unsigned i = 0U; i < MECANUM_WHEEL_COUNT; ++i) {
-        const bsp_zdt_state_t *wheel = &wheels[i];
-        state.diagnostics.wheels[i] = (chassis_wheel_diagnostic_t){
-            .position_age_ms = wheel->position_valid ? now - wheel->position_ms : UINT32_MAX,
-            .flags_age_ms = wheel->flags_valid ? now - wheel->flags_ms : UINT32_MAX,
-            .address = wheel->address,
-            .flags = wheel->flags,
-            .faults = wheel->faults,
-            .latched_flags = wheel->latched_flags,
-            .latched_faults = wheel->latched_faults,
-            .events = wheel_events[i]
-        };
-    }
-}
-
-/**
- * @brief 发布本周期的状态和诊断快照
- * @param imu 本轮读取的 IMU 快照
- * @note 故障停机尚未完成时丢弃普通待处理请求
- */
-static void publish_state(const bsp_imu_state_t *imu)
-{
-    snapshot_diagnostics(imu);
     if (lock_state()) {
         state.shutdown_pending = shutdown_pending();
         if (state.mode == CHASSIS_FAULT && state.shutdown_pending) {
@@ -180,7 +147,7 @@ static platform_err_t submit(request_t request)
             }
         } else if (published.mode == CHASSIS_READY &&
                    (idle || (request.kind == VELOCITY && published.phase == CHASSIS_MOTION_VELOCITY))) {
-            const bool needs_world_pose = request.kind == LINE || request.kind == LINE_THEN_TURN;
+            const bool needs_world_pose = request.kind == LINE;
             result = published.last_error == PLATFORM_ERR_OK && published.odom_valid &&
                      (!needs_world_pose || published.world_pose_set)
                 ? PLATFORM_ERR_OK : PLATFORM_ERR_FAIL;
@@ -199,7 +166,7 @@ static platform_err_t submit(request_t request)
 }
 
 /**
- * @brief 取出普通信箱请求并锁定当前动作的运行参数
+ * @brief 取出普通信箱请求并标记正在处理
  * @return 本轮可执行的请求 有优先停车请求时返回空请求
  */
 static request_t take_request(void)
@@ -210,9 +177,6 @@ static request_t take_request(void)
             request = pending;
             pending.kind = NONE;
             processing_request = processing_request || request.kind != NONE;
-            if (is_action(request.kind)) {
-                active_tuning = configured_tuning;
-            }
         }
         unlock_state();
     }
@@ -220,7 +184,7 @@ static request_t take_request(void)
 }
 
 /**
- * @brief 取出优先停车或失能请求并清空普通信箱
+ * @brief 取出优先停车或失能请求并标记正在处理
  * @return 本轮优先请求或空请求
  */
 static request_kind_t take_urgent(void)
@@ -234,7 +198,6 @@ static request_kind_t take_urgent(void)
                 cancelled_pending_action = false;
             }
             urgent = NONE;
-            pending.kind = NONE;
             processing_request = true;
         }
         unlock_state();
@@ -251,8 +214,6 @@ static void invalidate_odometry(void)
     imu_aligned = false;
     state.odom_valid = false;
     state.world_pose_set = false;
-    state.imu_heading_used = false;
-    state.imu_gyro_used = false;
     state.velocity = (chassis_velocity_t){0};
 }
 
@@ -271,7 +232,7 @@ static void end_action(chassis_action_result_t result)
 }
 
 /**
- * @brief 冻结首次故障的轮位和 CAN 诊断快照
+ * @brief 记录首次故障的摘要
  * @param error 触发故障的错误码
  * @param source 触发故障的处理阶段
  * @param slot 异常轮位 无法定位单轮时使用 CHASSIS_ARM_NO_FAILED_SLOT
@@ -279,31 +240,14 @@ static void end_action(chassis_action_result_t result)
  */
 static void record_fault(platform_err_t error, chassis_fault_source_t source, uint8_t slot)
 {
-    if (fault_incident_active && state.fault.sequence != 0U) return;
+    if (fault_incident_active) return;
     fault_incident_active = true;
-    const uint32_t now = core_can_get_tick_ms();
-    chassis_fault_snapshot_t *f = &state.fault;
-    if (++f->sequence > 999999999U) f->sequence = 1U;
-    f->time_ms = now; f->source = source; f->error = error;
-    f->mode = state.mode; f->phase = state.phase; f->slot = slot;
-    f->baseline_valid = baseline;
-    /* 保留旧版协议字段 当前已移除计数跳变判定 */
-    f->sample_dt_ms = 0U;
-    f->allowed_delta_counts = 0U;
-    for (unsigned i = 0; i < MECANUM_WHEEL_COUNT; ++i) {
-        const bsp_zdt_state_t *w = &wheels[i];
-        f->wheels[i] = (chassis_fault_wheel_t){
-            .previous_raw = last_raw[i], .current_raw = w->position_raw,
-            .position_valid = w->position_valid, .flags_valid = w->flags_valid,
-            .position_age_ms = w->position_valid ? now-w->position_ms : UINT32_MAX,
-            .flags_age_ms = w->flags_valid ? now-w->flags_ms : UINT32_MAX,
-            .position_sequence = w->position_sequence,
-            .previous_ms = last_position_ms[i], .current_ms = w->position_ms,
-            .address = w->address, .flags = w->flags, .faults = w->faults
-        };
-    }
-    f->can = (core_can_diag_t){0};
-    f->can_valid = core_can_get_diag(EN_CORE_CAN_ZDT, &f->can) == PLATFORM_ERR_OK;
+    chassis_fault_summary_t *fault = &state.fault;
+    if (++fault->sequence > 999999999U) fault->sequence = 1U;
+    fault->time_ms = core_can_get_tick_ms();
+    fault->source = source;
+    fault->error = error;
+    fault->slot = slot;
 }
 
 /**
@@ -396,7 +340,6 @@ static void integrate_wheels(const float wheel_mm[MECANUM_WHEEL_COUNT], float dt
                              uint32_t now, const bsp_imu_state_t *imu)
 {
     mecanum_delta_t delta = mecanum_forward(wheel_mm);
-    state.imu_heading_used = false;
     if (imu->yaw_valid && now - imu->yaw_ms < CHASSIS_IMU_MAX_AGE_MS &&
         (!imu_aligned || imu->yaw_sequence != imu_yaw_sequence)) {
         const float heading = CHASSIS_IMU_YAW_SIGN * imu->yaw_deg;
@@ -406,16 +349,15 @@ static void integrate_wheels(const float wheel_mm[MECANUM_WHEEL_COUNT], float dt
             imu_aligned = true;
         } else {
             delta.dyaw_deg = mecanum_wrap_deg(heading + imu_yaw_offset - state.pose.yaw_deg);
-            state.imu_heading_used = true;
         }
         imu_yaw_sequence = imu->yaw_sequence;
     }
 
     mecanum_integrate(&state.pose, delta);
-    state.imu_gyro_used = imu->gyro_z_valid && now - imu->gyro_z_ms < CHASSIS_IMU_MAX_AGE_MS;
+    const bool gyro_fresh = imu->gyro_z_valid && now - imu->gyro_z_ms < CHASSIS_IMU_MAX_AGE_MS;
     state.velocity = (chassis_velocity_t){
         delta.dx_mm / dt, delta.dy_mm / dt,
-        state.imu_gyro_used ? CHASSIS_IMU_GYRO_SIGN * imu->gyro_z_dps : delta.dyaw_deg / dt
+        gyro_fresh ? CHASSIS_IMU_GYRO_SIGN * imu->gyro_z_dps : delta.dyaw_deg / dt
     };
     state.odom_valid = true;
     ++state.odom_sequence;
@@ -486,32 +428,25 @@ static void update_odometry(uint32_t now, const bsp_imu_state_t *imu)
     baseline = true;
 }
 
-/**
- * @brief 检查运行所需的位置反馈和已报告的电机故障
- * @param now 当前毫秒数
- * @param failed_slot 首个异常轮位
- * @return 位置反馈过期或收到电机故障时返回错误
- */
-static platform_err_t check_motors(uint32_t now, uint8_t *failed_slot)
+/** @brief 检查位置反馈和电机故障 首个异常触发停车失能 */
+static bool check_motors(uint32_t now)
 {
-    platform_err_t result = PLATFORM_ERR_OK;
     for (unsigned i = 0U; i < MECANUM_WHEEL_COUNT; ++i) {
         const bsp_zdt_state_t *wheel = &wheels[i];
-        const bool position_timeout = !wheel->position_valid || now - wheel->position_ms >= CHASSIS_WHEEL_TIMEOUT_MS;
-        if (position_timeout) {
-            wheel_events[i] |= CHASSIS_WHEEL_EVENT_POSITION_TIMEOUT;
-        }
-        if (result == PLATFORM_ERR_OK) {
-            if (position_timeout) {
-                result = PLATFORM_ERR_TIMEOUT;
-                *failed_slot = (uint8_t)i;
-            } else if (wheel->faults != 0U) {
-                result = PLATFORM_ERR_FAIL;
-                *failed_slot = (uint8_t)i;
+        const bool position_timeout = !wheel->position_valid ||
+                                      now - wheel->position_ms >= CHASSIS_WHEEL_TIMEOUT_MS;
+        if (position_timeout || wheel->faults != 0U) {
+            const uint8_t slot = (uint8_t)i;
+            if (state.mode == CHASSIS_ARMING) {
+                state.arm_failed_slot = slot;
             }
+            fail_chassis(position_timeout ? PLATFORM_ERR_TIMEOUT : PLATFORM_ERR_FAIL, position_timeout,
+                         position_timeout ? CHASSIS_FAULT_POSITION_TIMEOUT : CHASSIS_FAULT_MOTOR_REPORT,
+                         slot);
+            return false;
         }
     }
-    return result;
+    return true;
 }
 
 /**
@@ -559,7 +494,6 @@ static void check_arm(uint32_t now)
     const unsigned slot = arm.slot;
     const bsp_zdt_state_t *wheel = &wheels[slot];
     if (now - arm.started_ms >= CHASSIS_ARM_TIMEOUT_MS) {
-        wheel_events[slot] |= CHASSIS_WHEEL_EVENT_FLAGS_TIMEOUT;
         state.arm_failed_slot = (uint8_t)slot;
         fail_chassis(PLATFORM_ERR_TIMEOUT, false, CHASSIS_FAULT_ARM_TIMEOUT, (uint8_t)slot);
         return;
@@ -602,11 +536,7 @@ static void check_arm(uint32_t now)
         prepare_arm_wheel(slot + 1U, now);
         return;
     }
-    const platform_err_t err = check_motors(now, &state.arm_failed_slot);
-    if (err != PLATFORM_ERR_OK) {
-        fail_chassis(err, err == PLATFORM_ERR_TIMEOUT,
-                     err == PLATFORM_ERR_TIMEOUT ? CHASSIS_FAULT_POSITION_TIMEOUT : CHASSIS_FAULT_MOTOR_REPORT,
-                     state.arm_failed_slot);
+    if (!check_motors(now)) {
         return;
     }
     state.mode = CHASSIS_READY;
@@ -640,18 +570,13 @@ static void apply_request(request_t request, uint32_t now)
     case VELOCITY:
     case LINE:
     case TURN:
-    case LINE_THEN_TURN:
         break;
     default:
         return;
     }
 
-    if (state.mode == CHASSIS_READY && state.last_error == PLATFORM_ERR_TIMEOUT) {
-        state.action = CHASSIS_ACTION_CANCELLED;
-        return;
-    }
     if (state.mode != CHASSIS_READY || !state.odom_valid ||
-        ((request.kind == LINE || request.kind == LINE_THEN_TURN) && !state.world_pose_set)) {
+        (request.kind == LINE && !state.world_pose_set)) {
         fail_chassis(PLATFORM_ERR_FAIL, !state.odom_valid, CHASSIS_FAULT_REQUEST_STATE, CHASSIS_ARM_NO_FAILED_SLOT);
         return;
     }
@@ -659,24 +584,20 @@ static void apply_request(request_t request, uint32_t now)
         velocity_target = request.velocity;
         state.phase = CHASSIS_MOTION_VELOCITY;
     } else if (request.kind == TURN) {
-        mecanum_start_turn(&motion, state.pose, request.dir, (unsigned)active_tuning.settle);
+        mecanum_start_turn(&motion, state.pose, request.dir, (unsigned)configured_tuning.settle);
         state.phase = CHASSIS_MOTION_TURN;
     } else {
-        const bool absolute = request.kind == LINE_THEN_TURN && request.dir == 0;
-        const unsigned settle_samples = request.navigation ? 1U : (unsigned)active_tuning.settle;
-        const mecanum_turn_goal_t after = {
-            .absolute = absolute,
-            .angle_deg = absolute ? request.pose.yaw_deg : (float)request.dir * 90.0f,
-            .settle_samples = settle_samples
-        };
+        const unsigned settle_samples = request.navigation ? 1U : (unsigned)configured_tuning.settle;
         const float travel_yaw = request.navigation ? request.travel_yaw_deg : state.pose.yaw_deg;
-        const unsigned line_settle_samples = request.kind == LINE_THEN_TURN ? 1U : settle_samples;
-        mecanum_start_line(&motion, state.pose, request.pose.x_mm, request.pose.y_mm, travel_yaw, after,
-                           line_settle_samples);
+        const mecanum_turn_goal_t after = {
+            .enabled = request.turn_at_end,
+            .yaw_deg = request.pose.yaw_deg
+        };
+        mecanum_start_line(&motion, state.pose, request.pose.x_mm, request.pose.y_mm,
+                           travel_yaw, after, settle_samples);
         state.phase = CHASSIS_MOTION_LINE;
     }
     command_ms = now;
-    state.last_error = PLATFORM_ERR_OK;
     ++state.action_sequence;
     state.action = CHASSIS_ACTION_RUNNING;
 }
@@ -706,9 +627,9 @@ static void send_motion(uint32_t now, float dt, bool new_feedback)
 
     bool done = false;
     if (manual) {
-        velocity_command = mecanum_ramp(&active_tuning, velocity_command, velocity_target, dt);
+        velocity_command = mecanum_ramp(&configured_tuning, velocity_command, velocity_target, dt);
     } else {
-        done = mecanum_motion_step(&active_tuning, &motion, state.pose, state.velocity,
+        done = mecanum_motion_step(&configured_tuning, &motion, state.pose, state.velocity,
                                     new_feedback, dt, &velocity_command);
         state.phase = motion.phase;
     }
@@ -732,11 +653,10 @@ static void send_motion(uint32_t now, float dt, bool new_feedback)
 /**
  * @brief 每轮请求位置 仅在使能确认时请求当前轮状态
  * @param now 当前毫秒数
- * @return 遇到发送错误时结束本轮查询并返回该错误
+ * @note 查询发送失败时记录轮位并安排停车失能
  */
-static platform_err_t request_feedback(uint32_t now)
+static void request_feedback(uint32_t now)
 {
-    feedback_failed_slot = CHASSIS_ARM_NO_FAILED_SLOT;
     for (unsigned i = 0U; i < MECANUM_WHEEL_COUNT; ++i) {
         const bool query_arm = state.mode == CHASSIS_ARMING && i == arm.slot &&
                                (!arm.queried || now - arm.query_ms >= CHASSIS_ARM_FLAGS_PERIOD_MS);
@@ -749,15 +669,14 @@ static platform_err_t request_feedback(uint32_t now)
             }
         }
         if (err != PLATFORM_ERR_OK) {
-            feedback_failed_slot = (uint8_t)i;
-            wheel_events[i] |= CHASSIS_WHEEL_EVENT_QUERY_TX;
+            const uint8_t slot = (uint8_t)i;
             if (state.mode == CHASSIS_ARMING) {
-                state.arm_failed_slot = (uint8_t)i;
+                state.arm_failed_slot = slot;
             }
-            return err;
+            fail_chassis(err, true, CHASSIS_FAULT_QUERY_TX, slot);
+            return;
         }
     }
-    return PLATFORM_ERR_OK;
 }
 
 /**
@@ -831,11 +750,7 @@ static void run_cycle(const bsp_imu_state_t *imu)
     const uint32_t previous_sequence = state.odom_sequence;
     update_odometry(now, imu);
     if (state.mode == CHASSIS_READY) {
-        uint8_t failed_slot = CHASSIS_ARM_NO_FAILED_SLOT;
-        err = check_motors(now, &failed_slot);
-        if (err != PLATFORM_ERR_OK) {
-            fail_chassis(err, err == PLATFORM_ERR_TIMEOUT,
-                         err == PLATFORM_ERR_TIMEOUT ? CHASSIS_FAULT_POSITION_TIMEOUT : CHASSIS_FAULT_MOTOR_REPORT, failed_slot);
+        if (!check_motors(now)) {
             return;
         }
         state.last_error = PLATFORM_ERR_OK;
@@ -858,10 +773,7 @@ static void run_cycle(const bsp_imu_state_t *imu)
         handle_stop(late_stop);
     }
     if (!shutdown_pending()) {
-        err = request_feedback(now);
-        if (err != PLATFORM_ERR_OK) {
-            fail_chassis(err, true, CHASSIS_FAULT_QUERY_TX, feedback_failed_slot);
-        }
+        request_feedback(now);
     }
 }
 
@@ -879,7 +791,7 @@ void chassis_step(void)
     if (mutex != NULL) {
         const bsp_imu_state_t imu = read_imu();
         run_cycle(&imu);
-        publish_state(&imu);
+        publish_state();
     }
 }
 
@@ -936,35 +848,12 @@ platform_err_t chassis_move_to(float x_mm, float y_mm)
     return submit((request_t){.kind = LINE, .pose = {x_mm, y_mm, 0.0f}});
 }
 
-static bool valid_turn(chassis_turn_t dir)
-{
-    return dir == CHASSIS_LEFT || dir == CHASSIS_RIGHT;
-}
-
 platform_err_t chassis_turn_90(chassis_turn_t dir)
 {
-    if (!valid_turn(dir)) {
+    if (dir != CHASSIS_LEFT && dir != CHASSIS_RIGHT) {
         return PLATFORM_ERR_PARAM;
     }
     return submit((request_t){.kind = TURN, .dir = dir});
-}
-
-platform_err_t chassis_move_then_turn_90(float x_mm, float y_mm, chassis_turn_t dir)
-{
-    if (!valid_xy(x_mm, y_mm) || !valid_turn(dir)) {
-        return PLATFORM_ERR_PARAM;
-    }
-    return submit((request_t){.kind = LINE_THEN_TURN, .pose = {x_mm, y_mm, 0.0f}, .dir = dir});
-}
-
-platform_err_t chassis_move_to_heading(float x_mm, float y_mm, float yaw_deg)
-{
-    if (!valid_xy(x_mm, y_mm) || !isfinite(yaw_deg)) {
-        return PLATFORM_ERR_PARAM;
-    }
-    return submit((request_t){
-        .kind = LINE_THEN_TURN, .pose = {x_mm, y_mm, mecanum_wrap_deg(yaw_deg)}
-    });
 }
 
 platform_err_t chassis_follow_segment(float x_mm, float y_mm, float travel_yaw_deg,
@@ -974,10 +863,11 @@ platform_err_t chassis_follow_segment(float x_mm, float y_mm, float travel_yaw_d
         return PLATFORM_ERR_PARAM;
     }
     return submit((request_t){
-        .kind = turn_at_end ? LINE_THEN_TURN : LINE,
-        .pose = {x_mm, y_mm, turn_at_end ? mecanum_wrap_deg(end_yaw_deg) : 0.0f},
+        .kind = LINE,
+        .pose = {x_mm, y_mm, turn_at_end ? end_yaw_deg : 0.0f},
         .travel_yaw_deg = travel_yaw_deg,
-        .navigation = true
+        .navigation = true,
+        .turn_at_end = turn_at_end
     });
 }
 

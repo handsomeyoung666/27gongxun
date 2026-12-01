@@ -16,11 +16,10 @@ typedef struct {
     float dyaw_deg; /* 逆时针为正的航向增量 单位度 */
 } mecanum_delta_t;
 
-/** @brief 直线结束后的转弯目标 相对零度表示到点停车 */
+/** @brief 直线停稳后可选的绝对航向 */
 typedef struct {
-    float angle_deg; /* 相对转角或世界系目标航向 */
-    bool absolute;   /* 使用世界系目标航向 */
-    unsigned settle_samples; /* 转弯到位所需的停稳反馈组数 */
+    bool enabled; /* 是否执行转向 */
+    float yaw_deg; /* 世界系目标航向 单位度 */
 } mecanum_turn_goal_t;
 
 /** @brief 直线和原地转弯共用的动作状态 */
@@ -82,8 +81,8 @@ chassis_velocity_t mecanum_ramp(const chassis_tuning_t *tuning, chassis_velocity
  * @param x_mm 目标世界系 X 坐标 单位毫米
  * @param y_mm 目标世界系 Y 坐标 单位毫米
  * @param travel_yaw_deg 平移过程要保持的世界系航向 单位度
- * @param after 到点后的转弯目标 相对零度表示只执行直线
- * @param settle_samples 直线结束所需的连续停稳反馈组数
+ * @param after 到点后可选的转弯目标
+ * @param settle_samples 直线及后续转弯各自所需的连续停稳反馈组数
  */
 void mecanum_start_line(mecanum_motion_t *motion, chassis_pose_t pose,
                          float x_mm, float y_mm, float travel_yaw_deg, mecanum_turn_goal_t after,
@@ -108,7 +107,7 @@ void mecanum_start_turn(mecanum_motion_t *motion, chassis_pose_t pose, chassis_t
  * @param new_feedback 本轮是否取得新的里程计结果
  * @param dt_s 本拍限速所用间隔 单位秒
  * @param command 输出车体系速度 完成时输出零速度
- * @note 直线接转弯时一组满足停稳条件的新反馈即可切换 最终到位仍需连续新反馈确认
+ * @note 直线停稳后才开始转弯 转弯阶段重新累计停稳反馈
  * @return 整个动作是否完成
  */
 bool mecanum_motion_step(const chassis_tuning_t *tuning, mecanum_motion_t *motion, chassis_pose_t pose,

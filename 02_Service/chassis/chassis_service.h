@@ -8,7 +8,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "platform_error.h"
-#include "can_port.h"
 
 /** @brief 世界系位姿 位置单位为毫米 航向单位为度 逆时针为正 */
 typedef struct {
@@ -77,59 +76,13 @@ typedef enum {
     CHASSIS_FAULT_QUERY_TX, CHASSIS_FAULT_STOP_TX
 } chassis_fault_source_t;
 
-/** @brief 首次故障发生时的单轮反馈及其积分基准 */
+/** @brief 最近一次故障的摘要 停车重试期间保留首次故障 */
 typedef struct {
-    int64_t previous_raw, current_raw;                  /* 积分基准计数和最近的原始轮位计数 */
-    uint32_t position_age_ms, flags_age_ms, position_sequence; /* 位置回包年龄 状态回包年龄 位置回包序号 */
-    uint32_t previous_ms, current_ms;                   /* 基准位置和当前轮位的回包接收时间 */
-    uint8_t address, flags, faults;                     /* ZDT 地址 最近状态标志 当前故障位 */
-    bool position_valid, flags_valid;                   /* 位置回包和状态回包是否各自有效 */
-} chassis_fault_wheel_t;
-
-/**
- * @brief 在故障停车前冻结的四轮和 CAN 证据
- * @note 同次故障的停车重试保留首次快照 四轮重新使能后允许记录下一次故障
- */
-typedef struct {
-    /* 事件序号 事件时间 后两项保留旧协议布局 当前均为零 */
-    uint32_t sequence, time_ms, sample_dt_ms, allowed_delta_counts;
-    chassis_fault_source_t source;                  /* 故障来源 */
-    platform_err_t error;                           /* 触发故障的错误码 */
-    chassis_mode_t mode;                            /* 故障切换前的使能状态 */
-    chassis_motion_phase_t phase;                   /* 故障切换前的动作阶段 */
-    uint8_t slot;                                   /* 触发故障的轮位 未知时使用无轮位标记 */
-    bool baseline_valid, can_valid;                 /* 积分基准是否存在 CAN 诊断是否读取成功 */
-    chassis_fault_wheel_t wheels[CHASSIS_WHEEL_COUNT]; /* 按固定轮序冻结的反馈 */
-    core_can_diag_t can;                            /* 触发故障时的 CAN 诊断 */
-} chassis_fault_snapshot_t;
-
-/** @brief 单轮诊断保留的历史事件位 */
-enum {
-    CHASSIS_WHEEL_EVENT_POSITION_TIMEOUT = 1U << 0,
-    CHASSIS_WHEEL_EVENT_FLAGS_TIMEOUT    = 1U << 1,
-    CHASSIS_WHEEL_EVENT_QUERY_TX         = 1U << 3
-};
-
-/** @brief 单轮反馈和当前上电期间记录的异常 */
-typedef struct {
-    uint32_t position_age_ms; /* UINT32_MAX 表示未收到回包 */
-    uint32_t flags_age_ms;    /* UINT32_MAX 表示未收到回包 */
-    uint8_t address;          /* ZDT 地址 零表示未知 */
-    uint8_t flags;            /* 最近一次查询的状态标志 */
-    uint8_t faults;           /* 当前协议和设备故障 */
-    uint8_t latched_flags;    /* 曾出现的堵转和保护标志 */
-    uint8_t latched_faults;   /* 曾出现的协议和设备故障 */
-    uint8_t events;           /* 曾判定的位置超时 使能确认超时或查询发送失败 */
-} chassis_wheel_diagnostic_t;
-
-/** @brief 底盘诊断快照 轮序为左后 左前 右前 右后 */
-typedef struct {
-    uint32_t time_ms;         /* 诊断快照生成时的板端毫秒时刻 */
-    chassis_wheel_diagnostic_t wheels[CHASSIS_WHEEL_COUNT];
-    float imu_yaw_deg;        /* IMU 原始 Z 轴角度 单位度 */
-    uint32_t imu_yaw_age_ms;  /* UINT32_MAX 表示无有效样本 */
-    bool imu_yaw_aligned;     /* IMU 航向新鲜且已与里程计对齐 */
-} chassis_diagnostics_t;
+    uint32_t sequence, time_ms;
+    chassis_fault_source_t source;
+    platform_err_t error;
+    uint8_t slot; /* 未知时使用 CHASSIS_ARM_NO_FAILED_SLOT */
+} chassis_fault_summary_t;
 
 /** @brief 底盘任务对外发布的状态快照 */
 typedef struct {
@@ -143,13 +96,10 @@ typedef struct {
     uint32_t odom_sequence;        /* 每次用新反馈完成积分后递增 */
     bool odom_valid;               /* 基准建立后已完成有效积分且未被作废 */
     bool world_pose_set;           /* 世界系起点已设置且尚有效 */
-    bool imu_heading_used;         /* 最近一次积分使用了新的 IMU 航向 */
-    bool imu_gyro_used;            /* 最近一次积分使用了 IMU 角速度 */
     bool shutdown_pending;        /* 尚有停车或失能帧待发送 */
-    chassis_diagnostics_t diagnostics; /* 本拍的四轮诊断 */
     uint8_t arm_confirmed_mask;    /* 本次使能流程已确认的轮位 */
     uint8_t arm_failed_slot;       /* 本次使能失败的轮位 未知时为 CHASSIS_ARM_NO_FAILED_SLOT */
-    chassis_fault_snapshot_t fault; /* 最近一次故障的原始证据 读取快照不触发 CAN */
+    chassis_fault_summary_t fault; /* 最近一次故障 */
 } chassis_status_t;
 
 /**
@@ -226,25 +176,6 @@ platform_err_t chassis_move_to(float x_mm, float y_mm);
  * @return 命令是否接受
  */
 platform_err_t chassis_turn_90(chassis_turn_t dir);
-
-/**
- * @brief 直线到点后接原地九十度转弯
- * @param x_mm 目标世界系 X 坐标 单位毫米
- * @param y_mm 目标世界系 Y 坐标 单位毫米
- * @param dir 到点后的转弯方向
- * @note 到点且实测速度满足停稳条件后直接切入原地转弯
- * @return 命令是否接受
- */
-platform_err_t chassis_move_then_turn_90(float x_mm, float y_mm, chassis_turn_t dir);
-
-/**
- * @brief 保持起步航向直线到点后转向世界系目标航向
- * @param x_mm 目标世界系 X 坐标 单位毫米
- * @param y_mm 目标世界系 Y 坐标 单位毫米
- * @param yaw_deg 目标世界系航向 逆时针为正
- * @return 命令是否接受
- */
-platform_err_t chassis_move_to_heading(float x_mm, float y_mm, float yaw_deg);
 
 /**
  * @brief 按给定航向平移到世界系目标点 停稳后可选原地调向

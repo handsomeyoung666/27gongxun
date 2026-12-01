@@ -1,22 +1,25 @@
-const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
-const root=path.resolve(__dirname,'..'),F=require(path.join(root,'fault_log.js'));
-const head=F.info([1,1,26200,5,10,3,2,2,1,20,11051,1]);
-assert.equal(head.source,5);assert.throws(()=>F.info([2,1,0,5,10,3,2,2,1,20,11051,1]));assert.throws(()=>F.info([1,1,0,99,10,3,2,2,1,20,11051,1]));
-function halves(n){const v=BigInt.asUintN(64,BigInt(n));return [Number(v>>32n),Number(v&0xffffffffn)];}
-const wheel=F.page([1,3,3,...halves(-9007199254740993n),...halves(-9007199254640993n),1,20,1,6500,3,0,4294967295],1,3);
-assert.equal(wheel.previous,'-9007199254740993');assert.equal(wheel.delta,'100000');assert.throws(()=>F.page([1,3],1,3));assert.throws(()=>F.page([1,3,3,...halves(0),...halves(1),1,20,1,5,3,0,1],2,3));
-const can=F.page([1,0,1,0,4294967295,3,0,1,2,0,0,0xffffffff,0x10,1,100,0,8,0x20],1,0);
-const context=vm.createContext({FaultDiagnostics:F,modeNames:['启动中','已失能','使能中','已就绪','故障']});
-vm.runInContext(fs.readFileSync(path.join(root,'motor_log.js'),'utf8'),context);
-context.snapshot={...head,can,wheels:[0,1,2,3].map(slot=>({...wheel,slot,address:slot+1}))};
-const csv=vm.runInContext('const log=new MotorLog();log.open();log.fault(snapshot);log.event("test event");log.csv()',context);
-const rows=csv.trim().split('\r\n').map(line=>(line.match(/"(?:[^"]|"")*"/g)||[]).map(s=>s.slice(1,-1).replaceAll('""','"')));
-assert.equal(rows.length,7);assert.equal(rows[0].length,54);for(const row of rows)assert.equal(row.length,54);
-assert.equal(rows[6][17],'test event');assert.equal(rows[2][18],'1');assert.equal(rows[2][20],'里程计轮位计数跳变');assert.equal(rows[2][27],"'-9007199254740993");assert.equal(rows[2][29],'100000');assert.equal(rows[2][49],'0x00000020');
-const head2=F.info([2,2,26200,5,10,3,2,2,1,20,11051,1,20]);assert.equal(head2.minWindow,20);
-const wheel2=F.page([2,3,3,...halves(-9007199254740993n),...halves(-9007199254640993n),1,20,1,6500,3,0,1,0xfffffff0,4],2,3,2);assert.equal(wheel2.sampleDt,20);
-context.snapshot={...head2,can,wheels:[0,1,2,3].map(slot=>({...wheel2,slot,address:slot+1}))};
-const csv2=vm.runInContext('log.fault(snapshot);log.csv()',context);const last=(csv2.trim().split('\r\n').at(-1).match(/"(?:[^"]|"")*"/g)||[]).map(s=>s.slice(1,-1));
-assert.equal(last[50],'4294967280');assert.equal(last[51],'4');assert.equal(last[52],'20');assert.equal(last[53],'20');
-assert.throws(()=>F.info([2,1,0,5,10,3,2,2,1,20,11051,1,0]));
-console.log('PASS FAULT v2 + v1 decode, uint32 time wrap, exact int64, generation/range rejection and 54-column CSV. No hardware.');
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const root = path.resolve(__dirname, "..");
+const FaultDiagnostics = require(path.join(root, "fault_log.js"));
+
+const fault = FaultDiagnostics.info([3, 1, 0xffffffff, 6, 2, 2]);
+assert.deepEqual(fault, { sequence: 1, time: 0xffffffff, source: 6, error: 2, slot: 2 });
+assert.deepEqual(FaultDiagnostics.info([1, 1, 0xffffffff, 6, 2, 3, 2, 2, 1, 20, 0, 0]), fault);
+assert.deepEqual(FaultDiagnostics.info([2, 1, 0xffffffff, 6, 2, 3, 2, 2, 1, 20, 0, 0, 20]), fault);
+for (const invalid of [
+  [3, 1, 20, 6, 2], [3, 1, 20, 6, 2, 4], [3, 1, 20, 99, 2, 2],
+  [3, 1, 20, 6, 0, 2], [3, 1, -1, 6, 2, 2]
+]) assert.throws(() => FaultDiagnostics.info(invalid));
+
+const context = vm.createContext({ FaultDiagnostics, fault });
+vm.runInContext(fs.readFileSync(path.join(root, "motor_log.js"), "utf8"), context);
+const csv = vm.runInContext('const log = new MotorLog(); log.open(); log.fault(fault); log.event("test event"); log.csv()', context);
+const rows = csv.trim().split("\r\n").map(row => row.split(",").map(value => value.slice(1, -1)));
+assert.equal(rows.length, 4);
+for (const row of rows) assert.equal(row.length, 10);
+assert.deepEqual(rows[2].slice(2), ["故障摘要", "", "1", "4294967295", "6", "轮位反馈超时", "2", "右前"]);
+assert.equal(rows[3][3], "test event");
+console.log("PASS compact fault summary, legacy summary compatibility, validation and CSV.");

@@ -4,13 +4,15 @@ const P=require(path.join(root,'field_planner.js')),N=require(path.join(root,'na
 function crc(s){let c=65535;for(const b of Buffer.from(s)){c^=b<<8;for(let bit=0;bit<8;bit++)c=((c<<1)^((c&32768)?0x1021:0))&65535;}return c;}
 const child=spawn((process.env.NAV_TEST_RUNNER||path.join(__dirname,'native-build/protocol_runner.exe')),[],{stdio:['pipe','pipe','inherit'],windowsHide:true});
 let partial='',next=1,calls=0,maxFrame=0;const pending=new Map();let metaResolve;
-child.stdout.on('data',chunk=>{partial+=chunk;for(;;){const i=partial.indexOf('\n');if(i<0)break;const line=partial.slice(0,i).replace(/\r$/,'');partial=partial.slice(i+1);if(line.startsWith('!')){metaResolve?.(line);metaResolve=null;continue;}maxFrame=Math.max(maxFrame,line.length+1);const m=/^@(.+)\*([0-9A-F]{4})$/.exec(line);assert(m);assert.equal(crc(m[1]),parseInt(m[2],16));const [id,verb,...words]=m[1].split(' '),callback=pending.get(Number(id));if(callback){pending.delete(Number(id));callback({verb,values:words.map(Number)});}}});
-function raw(command,id){return new Promise((resolve,reject)=>{const t=setTimeout(()=>{pending.delete(id);reject(new Error('No reply: '+command));},2000);pending.set(id,v=>{clearTimeout(t);resolve(v);});const body=id+' '+command;child.stdin.write('@'+body+'*'+crc(body).toString(16).toUpperCase().padStart(4,'0')+'\n');});}
+child.stdout.on('data',chunk=>{partial+=chunk;for(;;){const i=partial.indexOf('\n');if(i<0)break;const line=partial.slice(0,i).replace(/\r$/,'');partial=partial.slice(i+1);if(line.startsWith('!')){metaResolve?.(line);metaResolve=null;continue;}maxFrame=Math.max(maxFrame,line.length+1);const m=/^@(.+)\*([0-9A-F]{4})$/.exec(line);assert(m);assert.equal(crc(m[1]),parseInt(m[2],16));const [id,verb,...words]=m[1].split(' '),callback=pending.get(Number(id));if(callback&&callback({verb,values:words.map(Number)}))pending.delete(Number(id));}});
+function raw(command,id,expected){return new Promise((resolve,reject)=>{const t=setTimeout(()=>{pending.delete(id);reject(new Error('No reply: '+command));},2000);pending.set(id,v=>{if(expected&&v.verb!==expected)return false;clearTimeout(t);resolve(v);return true;});const body=id+' '+command;child.stdin.write('@'+body+'*'+crc(body).toString(16).toUpperCase().padStart(4,'0')+'\n');});}
 async function req(command,expected='OK'){if(++calls%15===0&&command!=='HELLO')await raw('PING',0);const r=await raw(command,next++);assert.equal(r.verb,expected,command+' => '+JSON.stringify(r));return r.values;}
 function meta(command){return new Promise(resolve=>{metaResolve=resolve;child.stdin.write(command+'\n');});}
 async function upload(id,scene){await req(N.begin(id,scene));for(const [i,o] of scene.obstacles.entries())await req(N.obstacle(id,i,o,scene.zone));await req(N.commit(id,scene));}
 (async()=>{try{
  assert.equal((await req('HELLO','HELLO')).length,3);await raw('PING',0);
+ assert.deepEqual(await req('GOTOTURN 100000 0 1','ERR'),[6]);
+ assert.deepEqual(await req('GOTOYAW 100000 0 90000','ERR'),[6]);
  assert.deepEqual(await req('NAVPOLICY','NAVPOLICY'),[2]);
  assert.deepEqual(await req('NAVINFO','NAVINFO'),[3,...N.halves(N.mapChecksum(P.defaultScene())),64,8,1,9,66]);
  const tuning=await req('TUNE TURN','TUNE'),bounds=await req('LIMITS TURN','LIMITS');
@@ -53,11 +55,16 @@ async function upload(id,scene){await req(N.begin(id,scene));for(const [i,o] of 
  await raw('PING',0);await meta('!tick 300');ax=await req('AXGET 5','AXSTATE');assert.equal(ax[2],6);assert.equal(ax[3],2);
  await req('AXPOS 5 2 -1200 100 0','AXACK');await meta('!auxpos 5 -9007199254740993');await meta('!auxflags 5 3');await req('AXREAD 5');await raw('PING',0);await meta('!step');ax=await req('AXGET 5','AXSTATE');assert.equal(ax[2],7);assert.equal(((BigInt(ax[7])<<32n)|BigInt(ax[8]))-(1n<<64n),-9007199254740993n);
  await req('STOP');await raw('PING',0);await meta('!step');assert.equal((await req('AXGET 5','AXSTATE'))[2],5);
- await req('FAULTGET 1 0','ERR');await meta('!fault 5');
+ assert.deepEqual(await req('FAULTGET 1 0','ERR'),[6]);
  const F=require(path.join(root,'fault_log.js'));
- for(let part=0;part<=4;part++){const v=await req('FAULTGET 1 '+part,'FAULTDATA');const f=F.page(v,1,part,2);if(part){assert.equal(f.previous,'-9007199254740993');assert.equal(f.delta,'100000');assert.equal(f.sampleDt,20);}else assert.equal(f.hal,0xffffffff);}
- await req('FAULTGET 1 5','ERR');await req('FAULTGET 0 0','ERR');await req('FAULTGET -1 0','ERR');await req('FAULTGET 1 0 1','ERR');
- await meta('!fault 14');assert.deepEqual(await req('FAULTGET 1 0','ERR'),[9]);await req('FAULTGET 2 0','FAULTDATA');
+ const faultInfo=async()=>F.info((await raw('DIAG',0,'FAULTINFO')).values);
+ assert.equal((await faultInfo()).sequence,0);
+ await meta('!fault 6');
+ const wheelFault=await faultInfo();
+ assert.deepEqual(wheelFault,{sequence:1,time:wheelFault.time,source:6,error:10,slot:2});
+ await meta('!fault 14');
+ const groupFault=await faultInfo();
+ assert.deepEqual(groupFault,{sequence:2,time:groupFault.time,source:14,error:10,slot:255});
  assert.deepEqual(await req('NAVRUNINFO','NAVRUNINFO'),[1]);
  const runState=id=>req('NAVRUNSTATE '+id,'NAVRUNSTATE');
  async function prepare(id,scene,zero=true){
@@ -124,5 +131,5 @@ async function upload(id,scene){await req(N.begin(id,scene));for(const [i,o] of 
  assert.deepEqual(await runState(307),[307,4,0,1,1,0]);
  console.log('PASS heading drift: parking alignment still checked; the next move corrects a 5-degree drift towards the planned heading.');
  console.log('PASS route execution: both zones, all stages, compound turns, stop, no route, stale completion, heartbeat and action acknowledgement timeout.');
- assert(maxFrame<256);console.log('PASS actual C v3: '+scenes+' full scenarios; '+turns+' first-node turns; AX cache/control; FAULT v1 pages, generation mismatch/ranges, uint32/int64; max reply '+maxFrame+' bytes. No physical hardware.');
+ assert(maxFrame<256);console.log('PASS actual C v3: '+scenes+' full scenarios; '+turns+' first-node turns; AX cache/control; compact fault summaries and wheel mapping; max reply '+maxFrame+' bytes. No physical hardware.');
  }finally{child.stdin.end();child.kill();}})().catch(e=>{console.error(e);child.kill();process.exitCode=1;});

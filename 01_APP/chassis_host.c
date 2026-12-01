@@ -22,7 +22,6 @@
 #define HOST_FRAME_CAPACITY 256U
 #define HOST_RX_BUDGET 192U
 #define HOST_COORD_LIMIT 100000000L
-#define HOST_TARGET_YAW_LIMIT 360000L
 
 enum {
     HOST_LEGACY_TUNING_COUNT = 13,
@@ -117,84 +116,19 @@ static void reply_state(long id)
           wire_value(status.velocity.wz_deg_s));
 }
 
-static void reply_fault_info(long id, const chassis_fault_snapshot_t *f)
-{
-    reply(id, "FAULTINFO 2 %lu %lu %u %d %u %u %u %u %lu %lu %u %u",
-          (unsigned long)f->sequence, (unsigned long)f->time_ms, (unsigned)f->source,
-          (int)f->error, (unsigned)f->mode, (unsigned)f->phase, (unsigned)f->slot,
-          (unsigned)f->baseline_valid, (unsigned long)f->sample_dt_ms,
-          (unsigned long)f->allowed_delta_counts, (unsigned)f->can_valid,
-          (unsigned)CHASSIS_ODOM_MIN_WINDOW_MS);
-}
-
-/** @brief 分页读取冻结的故障证据；只读已发布内存，不访问CAN */
-static void reply_fault_page(long id, uint32_t sequence, unsigned part)
-{
-    chassis_status_t s;
-    const platform_err_t err = chassis_get_status(&s);
-    if (err != PLATFORM_ERR_OK) { reply_result(id, err); return; }
-    const chassis_fault_snapshot_t *f = &s.fault;
-    if (!sequence || sequence != f->sequence) { reply_result(id, PLATFORM_ERR_BUSY); return; }
-    if (part == 0U) {
-        const core_can_diag_t *c = &f->can;
-        reply(id,"FAULTDATA %lu 0 %u %u %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu",
-              (unsigned long)sequence, (unsigned)c->started, (unsigned)c->faulted,
-              (unsigned long)c->tx_ok_count, (unsigned long)c->tx_error_count,
-              (unsigned long)c->arbitration_loss_count, (unsigned long)c->bus_error_count,
-              (unsigned long)c->tx_timeout_count, (unsigned long)c->abort_timeout_count,
-              (unsigned long)c->abort_error_count, (unsigned long)c->last_tsr,
-              (unsigned long)c->last_tx_error_tsr, (unsigned long)c->last_tx_mailbox,
-              (unsigned long)c->rx_count, (unsigned long)c->rx_overrun_count,
-              (unsigned long)c->last_hal_error, (unsigned long)c->last_esr);
-    } else {
-        const chassis_fault_wheel_t *w = &f->wheels[part-1U];
-        const uint64_t prev = (uint64_t)w->previous_raw, curr = (uint64_t)w->current_raw;
-        reply(id,"FAULTDATA %lu %u %u %lu %lu %lu %lu %u %lu %u %lu %u %u %lu %lu %lu",
-              (unsigned long)sequence, part, (unsigned)w->address,
-              (unsigned long)(prev>>32), (unsigned long)(prev&UINT32_MAX),
-              (unsigned long)(curr>>32), (unsigned long)(curr&UINT32_MAX),
-              (unsigned)w->position_valid, (unsigned long)w->position_age_ms,
-              (unsigned)w->flags_valid, (unsigned long)w->flags_age_ms,
-              (unsigned)w->flags, (unsigned)w->faults, (unsigned long)w->position_sequence,
-              (unsigned long)w->previous_ms, (unsigned long)w->current_ms);
-    }
-}
-
-/** @brief 发送由底盘任务发布的四轮和航向诊断快照 */
+/** @brief 发送使能确认进度和最近一次故障摘要 */
 static void reply_diagnostics(void)
 {
     chassis_status_t status;
     if (chassis_get_status(&status) != PLATFORM_ERR_OK) {
         return;
     }
-    char body[HOST_FRAME_CAPACITY - 10U];
-    /* 状态超时字段为零表示运行中不轮询状态位 */
-    int length = snprintf(body, sizeof body, "MOTORS %lu %u %d %u %u",
-                          (unsigned long)status.diagnostics.time_ms, (unsigned)status.mode,
-                          (int)status.last_error, CHASSIS_WHEEL_TIMEOUT_MS, 0U);
-    if (length < 0 || (size_t)length >= sizeof body) {
-        return;
-    }
-    for (unsigned i = 0U; i < CHASSIS_WHEEL_COUNT; ++i) {
-        const chassis_wheel_diagnostic_t *wheel = &status.diagnostics.wheels[i];
-        const size_t remaining = sizeof body - (size_t)length;
-        const int added = snprintf(body + length, remaining, " %u %lu %lu %u %u %u %u %u",
-                                   (unsigned)wheel->address, (unsigned long)wheel->position_age_ms,
-                                   (unsigned long)wheel->flags_age_ms, (unsigned)wheel->flags,
-                                   (unsigned)wheel->faults, (unsigned)wheel->latched_flags,
-                                   (unsigned)wheel->latched_faults, (unsigned)wheel->events);
-        if (added < 0 || (size_t)added >= remaining) {
-            return;
-        }
-        length += added;
-    }
     reply(0L, "ARMINFO %u %u %u %d", (unsigned)status.mode, (unsigned)status.arm_confirmed_mask,
           (unsigned)status.arm_failed_slot, (int)status.last_error);
-    reply(0L, "%s", body);
-    reply(0L, "HEADING %u %lu %ld", (unsigned)status.diagnostics.imu_yaw_aligned,
-          (unsigned long)status.diagnostics.imu_yaw_age_ms,
-          wire_value(status.diagnostics.imu_yaw_deg));
-    reply_fault_info(0L, &status.fault);
+    const chassis_fault_summary_t *fault = &status.fault;
+    reply(0L, "FAULTINFO 3 %lu %lu %u %d %u",
+          (unsigned long)fault->sequence, (unsigned long)fault->time_ms, (unsigned)fault->source,
+          (int)fault->error, (unsigned)fault->slot);
 }
 
 /** @brief 逐项编码参数列表 保留旧版字段顺序 */
@@ -323,12 +257,6 @@ static platform_err_t motion_request(const char *verb, char *input)
     }
     if (strcmp(verb, "POSE") == 0 && c >= -180000L && c <= 180000L) {
         return chassis_set_pose(x, y, (float)c / 1000.0f);
-    }
-    if (strcmp(verb, "GOTOTURN") == 0 && (c == -1L || c == 1L)) {
-        return chassis_move_then_turn_90(x, y, (chassis_turn_t)c);
-    }
-    if (strcmp(verb, "GOTOYAW") == 0 && c >= -HOST_TARGET_YAW_LIMIT && c <= HOST_TARGET_YAW_LIMIT) {
-        return chassis_move_to_heading(x, y, (float)c / 1000.0f);
     }
     return PLATFORM_ERR_PARAM;
 }
@@ -593,11 +521,6 @@ static void dispatch(char *body)
         reply(id, "HELLO 1 %u %ld", BOARD_HOST_WATCHDOG_MS, HOST_COORD_LIMIT);
     } else if (!greeted || !heartbeat_seen) {
         reply_result(id, PLATFORM_ERR_NOT_INITIALIZED);
-    } else if (strcmp(body, "FAULTGET") == 0) {
-        long a[2];
-        if (!nav_args(input, a, 2) || a[0] < 1 || a[1] < 0 || a[1] > (long)CHASSIS_WHEEL_COUNT) {
-            reply_result(id, PLATFORM_ERR_PARAM);
-        } else reply_fault_page(id, (uint32_t)a[0], (unsigned)a[1]);
     } else if (strncmp(body, "AX", 2U) == 0) {
         auxiliary_request(id,body,input);
     } else if (*body == 'R') {
@@ -625,7 +548,7 @@ static void dispatch(char *body)
     } else if (strcmp(body, "POSE") == 0) {
         reply_result(id, nav_service_is_busy() ? PLATFORM_ERR_BUSY : motion_request(body, input));
     } else if (strcmp(body, "JOG") == 0 || strcmp(body, "GOTO") == 0 ||
-               strcmp(body, "TURN") == 0 || strcmp(body, "GOTOTURN") == 0 || strcmp(body, "GOTOYAW") == 0) {
+               strcmp(body, "TURN") == 0) {
         const platform_err_t result = nav_service_is_busy() || m8010_diag_busy() ?
             PLATFORM_ERR_BUSY : motion_request(body, input);
         if (result == PLATFORM_ERR_OK) {

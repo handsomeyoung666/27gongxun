@@ -2,7 +2,7 @@
 extern uint32_t test_now;
 extern unsigned test_motion_calls;
 extern chassis_mode_t test_mode;
-extern chassis_fault_snapshot_t test_fault;
+extern chassis_fault_summary_t test_fault;
 extern chassis_pose_t test_drive_target;
 extern float test_drive_travel_yaw;
 extern bool test_drive_queued, test_drive_turn;

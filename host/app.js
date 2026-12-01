@@ -26,9 +26,7 @@ const turnToleranceIndex = 14;
 const directions = { forward: [1, 0], back: [-1, 0], left: [0, 1], right: [0, -1] };
 const arrows = { ArrowUp: "forward", ArrowDown: "back", ArrowLeft: "left", ArrowRight: "right" };
 const jogButtons = Array.from(document.querySelectorAll("[data-jog]"));
-const motionInputs = ["target-x", "target-y", "target-yaw", "goto"];
-const targetYaw = el("target-yaw");
-const nextTurn = el("next-turn");
+const motionInputs = ["target-x", "target-y", "goto"];
 const tuneInputs = tuningFields.map(([group, labelText, unit, integer], index) => {
   const row = document.createElement("div");
   row.className = "param-row";
@@ -48,19 +46,6 @@ const tuneInputs = tuningFields.map(([group, labelText, unit, integer], index) =
   return input;
 });
 const motorLog = new MotorLog();
-const motorCards = wheelNames.map(name => {
-  const card = document.createElement("article");
-  card.className = "motor";
-  const title = document.createElement("h3");
-  const address = document.createElement("small");
-  const current = document.createElement("p");
-  const history = document.createElement("p");
-  title.append(name, address);
-  card.append(title, current, history);
-  el("motor-grid").append(card);
-  return { card, address, current, history };
-});
-
 let status = null;
 let armInfo = null;
 let limits = null;
@@ -69,10 +54,7 @@ let handshake = false;
 let coordinateLimit = null;
 let timeoutMs = 0;
 let lastStateMs = 0;
-let motorData = null;
-let lastMotorMs = 0;
-let headingData = null;
-let lastMotorRequest = -Infinity;
+let lastDiagnosticRequest = -Infinity;
 let busy = false;
 let pulsing = false;
 let stopping = 0;
@@ -127,10 +109,6 @@ function render() {
   el("stop").disabled = !handshake;
   el("origin").disabled = !(idle && status.mode !== 2 && !busy && !coordinateBusy);
   for (const id of motionInputs) el(id).disabled = !(allowNav && status.world && window.StartFrameUI.canTarget());
-  const hasTargetYaw = targetYaw.value !== "" || targetYaw.validity.badInput;
-  if (hasTargetYaw) nextTurn.value = "heading";
-  else if (nextTurn.value === "heading") nextTurn.value = "0";
-  nextTurn.disabled = !(allowNav && status.world && window.StartFrameUI.canTarget()) || hasTargetYaw;
   el("turn-left").disabled = el("turn-right").disabled = !allowNav;
   el("jog-speed").disabled = !allowJog || Boolean(jog);
   for (const button of jogButtons) {
@@ -156,10 +134,9 @@ function render() {
   ["vel-x", "vel-y", "vel-yaw"].forEach((id, i) => el(id).textContent = velocity ? velocity[i].toFixed(1) : "—");
   el("world-state").textContent = live && status.world ? "里程计坐标基准已设定" : "点到点前请先确认坐标基准";
   el("map-hint").textContent = !pose ? "等待有效里程计" : status.world ? "世界坐标 · mm" : "相对坐标 · mm";
-  renderHeading(pose !== null);
   el("clear-trace").disabled = !trace.length;
   renderArmFeedback();
-  renderMotors(live);
+  renderLog(live);
   queueMap();
   window.NavClient.update({connected:live && !connecting,mode:status?.mode,phase:status?.phase,valid:status?.valid,manualBusy:busy || stopping>0,shutdown:status?.shutdown || window.StartFrameUI.isPending() || window.AuxMotors.isMoving() || window.RotationAxis.isMoving()});
   window.StartFrameUI.update({...status,connected:live && !connecting,busy});
@@ -169,28 +146,11 @@ function render() {
     !!status?.shutdown || window.NavClient.isBusy() || window.AuxMotors.isMoving() || stopping>0});
 }
 
-function renderHeading(poseValid) {
-  const info = headingData && performance.now() - headingData.receivedAt < 1000 ? headingData : null;
-  const source = poseValid && info ? info.aligned ? "IMU 已对齐" : "轮式估算" : "—";
-  const raw = info && info.age < 0xffffffff ? info.yaw.toFixed(1) + "°（" + info.age + " ms）" : "—";
-  el("heading-source").textContent = "航向来源 " + source + " · IMU 原始角度 " + raw;
-}
-
-function renderMotors(live) {
-  const available = live && motorData && performance.now() - lastMotorMs < 1000;
-  for (const [i, nodes] of motorCards.entries()) {
-    const wheel = available ? motorData.wheels[i] : null;
-    const diagnosis = wheel ? describeMotor(wheel, motorData) : null;
-    nodes.address.textContent = wheel?.address ? hexByte(wheel.address) : "—";
-    nodes.current.textContent = diagnosis ? diagnosis.current.join("、") || diagnosis.health : "等待诊断";
-    nodes.history.textContent = diagnosis?.history.length ? "曾出现 " + diagnosis.history.join("、") : "";
-    nodes.card.dataset.tone = diagnosis?.current.length ? "bad" : "";
-  }
+function renderLog(live) {
   const count = motorLog.records.length;
   el("export-log").disabled = !count;
-  el("log-state").textContent = available ? "正在记录四轮反馈，已保留 " + count + " 条采样与事件" :
-    live ? "等待诊断数据，请确认已下载配套固件" :
-    count ? "串口已断开，可导出已保留的 " + count + " 条采样与事件" : "连接后记录电机反馈。断开串口后仍可导出。";
+  el("log-state").textContent = live ? "已记录 " + count + " 条操作和故障事件" :
+    count ? "串口已断开，可导出已保留的 " + count + " 条记录" : "连接后记录操作和故障事件。";
 }
 
 const link = new SerialLink(onMessage, reason => {
@@ -201,8 +161,6 @@ const link = new SerialLink(onMessage, reason => {
   status = limits = applied = goal = null;
   armInfo = null;
   lastStateMs = 0;
-  motorData = null;
-  headingData = null;
   lastSequence = null;
   jog = null;
   trace = [];
@@ -237,15 +195,6 @@ function parseState(values) {
 function onMessage(verb, values) {
   if (!handshake) return;
   if (verb === "FAULTINFO") { window.FaultDiagnostics.receive(values); return; }
-  if (verb === "HEADING") {
-    const [aligned, age, yaw] = values;
-    if (values.length === 3 && (aligned === 0 || aligned === 1) &&
-        age >= 0 && age <= 0xffffffff && Math.abs(yaw) <= 180000) {
-      headingData = { aligned: Boolean(aligned), age, yaw: yaw / 1000, receivedAt: performance.now() };
-      renderHeading(Boolean(status?.valid));
-    }
-    return;
-  }
   if (verb === "ARMINFO") {
     const [mode, mask, slot, error] = values;
     if (values.length !== 4 || !modeNames[mode] || mask < 0 || mask > 15 ||
@@ -260,16 +209,6 @@ function onMessage(verb, values) {
       motorLog.event("四轮使能已确认");
     }
     renderArmFeedback();
-    return;
-  }
-  if (verb === "MOTORS") {
-    const decoded = decodeMotors(values);
-    if (decoded) {
-      lastMotorMs = performance.now();
-      motorData = decoded;
-      motorLog.sample(decoded);
-      renderMotors(Boolean(status));
-    }
     return;
   }
   if (verb === "ERR" && values.length === 1) {
@@ -315,13 +254,13 @@ async function startHostSession() {
   timeoutMs = hello[1];
   coordinateLimit = hello[2];
   lastStateMs = performance.now();
-  lastMotorRequest = -Infinity;
+  lastDiagnosticRequest = -Infinity;
   handshake = true;
   window.StartFrameUI.invalidate("新通信会话，请重新确认停车位置。");
   window.NavClient.sessionReset();
   window.AuxMotors.reset();
   window.RotationAxis.reset();
-  window.FaultDiagnostics.reset(true);
+  window.FaultDiagnostics.reset();
 }
 
 async function connect() {
@@ -391,8 +330,8 @@ async function pulse() {
   try {
     await link.send("PING");
     if (jog) await link.send(jog.command);
-    if (handshake && !stopping && performance.now() - lastMotorRequest >= 240) {
-      lastMotorRequest = performance.now();
+    if (handshake && !stopping && performance.now() - lastDiagnosticRequest >= 240) {
+      lastDiagnosticRequest = performance.now();
       await link.send("DIAG");
     }
   } catch (error) {
@@ -530,33 +469,19 @@ el("origin").addEventListener("click", () => { window.StartFrameUI.invalidate("�
   goal = null;
   lastSequence = status?.seq ?? null;
 }); });
-targetYaw.addEventListener("input", render);
 el("goto").addEventListener("click", () => {
   let xy = [el("target-x").valueAsNumber, el("target-y").valueAsNumber];
   if (xy.some(value => !Number.isFinite(value) || Math.abs(value * 1000) > coordinateLimit)) {
     notice("请输入范围内的 X 和 Y 目标坐标", true);
     return;
   }
-  const hasTargetYaw = targetYaw.value !== "";
-  if (targetYaw.validity.badInput || (hasTargetYaw && !targetYaw.validity.valid)) {
-    notice("请输入 -360° 至 360° 的目标航向", true);
-    targetYaw.focus();
-    return;
-  }
-  let heading = hasTargetYaw ? targetYaw.valueAsNumber : null;
   try {
-    const converted = window.StartFrameUI.target(xy[0], xy[1], heading);
-    xy = [converted.x, converted.y]; heading = converted.yaw;
+    const converted = window.StartFrameUI.target(xy[0], xy[1]);
+    xy = [converted.x, converted.y];
     if (xy.some(value => !Number.isFinite(value) || Math.abs(value * 1000) > coordinateLimit)) throw new Error("换算后的里程计目标超出固件范围");
   } catch (error) { notice(error.message, true); return; }
   const payload = xy.map(value => Math.round(value * 1000)).join(" ");
-  let text = "GOTO " + payload;
-  if (hasTargetYaw) {
-    text = "GOTOYAW " + payload + " " + Math.round(heading * 1000);
-  } else if (nextTurn.value === "1" || nextTurn.value === "-1") {
-    text = "GOTOTURN " + payload + " " + nextTurn.value;
-  }
-  void command(text, "固件已接收目标，执行结果见动作状态", () => { goal = xy; });
+  void command("GOTO " + payload, "固件已接收目标，执行结果见动作状态", () => { goal = xy; });
 });
 el("turn-left").addEventListener("click", () => void command("TURN 1", "固件已接收原地左转请求"));
 el("turn-right").addEventListener("click", () => void command("TURN -1", "固件已接收原地右转请求"));
@@ -646,10 +571,14 @@ window.StartFrameUI.bind({
 });
 window.AuxMotors.bind({request:(...args)=>link.request(...args),log:text=>motorLog.event(text)});
 window.RotationAxis.bind({request:(...args)=>link.request(...args),log:text=>motorLog.event(text)});
-window.FaultDiagnostics.bind({request:(...args)=>link.request(...args),saved:snapshot=>{
-  motorLog.fault(snapshot);renderMotors(Boolean(status));
-  if(status?.mode===4&&status.error===snapshot.error)notice('最近故障：'+window.FaultDiagnostics.sources[snapshot.source]+(snapshot.slot===255?'':' · '+wheelNames[snapshot.slot]+'轮'),true);
-}});
+window.FaultDiagnostics.bind(fault => {
+  motorLog.fault(fault);
+  renderLog(Boolean(status));
+  if (status?.mode === 4 && status.error === fault.error) {
+    const wheel = fault.slot === 255 ? "" : " · " + wheelNames[fault.slot] + "轮";
+    notice("最近故障：" + window.FaultDiagnostics.sources[fault.source] + wheel, true);
+  }
+});
 window.NavClient.bind({request:(...args)=>link.request(...args),stop:reason=>stop("STOP",reason),log:text=>motorLog.event(text)});
 document.addEventListener("nav-client-state",render);
 

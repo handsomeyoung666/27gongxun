@@ -28,7 +28,7 @@ $faultArgs=@('-std=c11','-Wall','-Wextra','-Werror','-O2','-static','-I',$native
  '-I',(Join-Path $fw '04_Platform/common'),'-I',(Join-Path $fw '05_Config'))
 & $Gcc @faultArgs (Join-Path $native 'chassis_fault_test.c') (Join-Path $fw '02_Service/chassis/mecanum.c') -lm -o (Join-Path $build 'chassis_fault_test.exe')
 if($LASTEXITCODE -ne 0){throw 'Chassis fault test build failed'}
-foreach($scenario in @('planned-heading','line-stop','large-count','tx','query','timeout','poll','motor','stop','log-forward','log-reverse','log-forward3','log-reverse4','log-forward5','log-reverse6','large-count-short-window','large-count-per-wheel','wrap-zero','no-group-timeout','idle-rx','stop-short-window')){
+foreach($scenario in @('planned-heading','line-stop','large-count','tx','query','timeout','poll','motor','arm-motor','stop','log-forward','log-reverse','log-forward3','log-reverse4','log-forward5','log-reverse6','large-count-short-window','large-count-per-wheel','wrap-zero','no-group-timeout','idle-rx','stop-short-window')){
  & (Join-Path $build 'chassis_fault_test.exe') $scenario
  if($LASTEXITCODE -ne 0){throw "Fault scenario failed: $scenario"}
 }

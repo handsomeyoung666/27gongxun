@@ -51,7 +51,7 @@ function fixture(){
  // ACK alone, or old zero telemetry with an unchanged sequence, cannot establish alignment.
  await page.evaluate(()=>board.poseBehavior='ack-only');await page.click('#start-apply');await page.waitForTimeout(250);
  assert.equal(await page.textContent('#start-frame-state'),'等待回读');assert.equal(await page.locator('[data-device-pose]').count(),0);
- await page.waitForFunction(()=>document.getElementById('start-frame-status').textContent.includes('未确认'),{},{timeout:6000});
+ await page.waitForFunction(()=>document.getElementById('start-frame-status').textContent.includes('超时'),{},{timeout:6000});
  await page.evaluate(()=>{board.poseBehavior='ok';board.pose=[0,0,0];board.world=1;board.freeze=true;});await page.waitForTimeout(120);
  await page.click('#start-apply');await page.waitForTimeout(200);assert.equal(await page.textContent('#start-frame-state'),'等待回读');
  await page.evaluate(()=>board.freeze=false);await page.waitForFunction(()=>StartFrameUI.isAligned());
@@ -59,17 +59,17 @@ function fixture(){
  assert.equal(await page.textContent('#pose-yaw'),'0.0');assert.match(await page.textContent('#start-frame-profile'),/Y→/);
  // Explicit movement tests only exercise a mock device; check exact command bytes after conversion.
  await page.click('#arm');await page.waitForFunction(()=>!document.getElementById('goto').disabled);
- await page.fill('#target-x','100');await page.fill('#target-y','-200');await page.fill('#target-yaw','30');await page.click('#goto');
- await page.waitForFunction(()=>sent.some(row=>row.join(' ')==='GOTOYAW 100000 -200000 30000'));
- await page.selectOption('#target-frame','map');await page.fill('#target-x','2050');await page.fill('#target-y','2150');await page.fill('#target-yaw','-60');await page.click('#goto');
- await page.waitForFunction(()=>sent.filter(row=>row.join(' ')==='GOTOYAW 100000 -200000 30000').length===2);
- const commandsBefore=await page.evaluate(()=>sent.filter(row=>['POSE','GOTO','GOTOYAW','JOG','TURN'].includes(row[0])).length);
+ await page.fill('#target-x','100');await page.fill('#target-y','-200');await page.click('#goto');
+ await page.waitForFunction(()=>sent.some(row=>row.join(' ')==='GOTO 100000 -200000'));
+ await page.selectOption('#target-frame','map');await page.fill('#target-x','2050');await page.fill('#target-y','2150');await page.click('#goto');
+ await page.waitForFunction(()=>sent.filter(row=>row.join(' ')==='GOTO 100000 -200000').length===2);
+ const commandsBefore=await page.evaluate(()=>sent.filter(row=>['POSE','GOTO','JOG','TURN'].includes(row[0])).length);
  await page.selectOption('#field-zone','2');assert.equal(await page.textContent('#start-frame-state'),'未确认');assert(await page.locator('#goto').isDisabled());
- assert.equal(await page.evaluate(()=>sent.filter(row=>['POSE','GOTO','GOTOYAW','JOG','TURN'].includes(row[0])).length),commandsBefore);
+ assert.equal(await page.evaluate(()=>sent.filter(row=>['POSE','GOTO','JOG','TURN'].includes(row[0])).length),commandsBefore);
  await page.click('#disarm');await page.waitForFunction(()=>!document.getElementById('start-apply').disabled);await page.click('#start-apply');await page.waitForFunction(()=>StartFrameUI.isAligned());
  await page.locator('[data-device-pose]').waitFor();assert.equal(await pose.getAttribute('data-y'),'150');assert.equal(await pose.getAttribute('data-yaw'),'90');assert.equal(await page.textContent('#pose-yaw'),'0.0');
- await page.click('#arm');await page.waitForFunction(()=>!document.getElementById('goto').disabled);await page.fill('#target-x','2050');await page.fill('#target-y','250');await page.fill('#target-yaw','120');await page.click('#goto');
- await page.waitForFunction(()=>sent.some(row=>row.join(' ')==='GOTOYAW 100000 200000 30000'));
+ await page.click('#arm');await page.waitForFunction(()=>!document.getElementById('goto').disabled);await page.fill('#target-x','2050');await page.fill('#target-y','250');await page.click('#goto');
+ await page.waitForFunction(()=>sent.some(row=>row.join(' ')==='GOTO 100000 200000'));
  await page.click('#origin');await page.waitForFunction(()=>!StartFrameUI.isAligned());assert(await page.locator('#goto').isDisabled());
  await page.click('#disarm');await page.waitForFunction(()=>!document.getElementById('start-apply').disabled);await page.evaluate(()=>board.poseBehavior='reject');await page.click('#start-apply');
  await page.waitForFunction(()=>document.getElementById('start-frame-status').textContent.includes('未确认'));assert.equal(await page.textContent('#start-frame-state'),'未确认');

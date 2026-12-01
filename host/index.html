@@ -66,7 +66,6 @@
           <span>横移速度 <b id="vel-y">—</b> mm/s</span>
           <span>角速度 <b id="vel-yaw">—</b> °/s</span>
         </div>
-        <p class="hint" id="heading-source">航向来源 — · IMU 原始角度 —</p>
       </section>
       <div class="controls">
         <section class="card" aria-labelledby="motion-title">
@@ -93,12 +92,8 @@
           <div class="fields target-fields">
             <label for="target-x">目标 X <span>mm</span><input id="target-x" type="number" step="any" value="500" disabled></label>
             <label for="target-y">目标 Y <span>mm</span><input id="target-y" type="number" step="any" value="0" disabled></label>
-            <label for="target-yaw">目标航向 <span>°</span><input id="target-yaw" type="number" step="any" min="-360" max="360" placeholder="可选" title="到点后转到里程计世界系航向 逆时针为正" disabled></label>
           </div>
-          <div class="nav-run">
-            <label class="mode-select" for="next-turn">到点后<select id="next-turn" disabled><option value="0">停车</option><option value="1">左转 90°</option><option value="-1">右转 90°</option><option value="heading" disabled hidden>转到目标航向</option></select></label>
-            <button id="goto" class="primary" type="button" disabled>执行点到点</button>
-          </div>
+          <button id="goto" class="primary nav-run" type="button" disabled>执行点到点</button>
           <div class="turn-row">
             <button id="turn-left" type="button" disabled>↶ 原地左转 90°</button>
             <button id="turn-right" type="button" disabled>↷ 原地右转 90°</button>
@@ -107,12 +102,15 @@
         <section class="card field-side"><div class="card-head"><h2>场地调试</h2><span class="badge">离线</span></div><div id="field-settings"></div></section>
       </div>
     </div>
-    <section class="card diagnostics" aria-labelledby="diagnostics-title">
+    <section class="card diagnostics fault-card" aria-labelledby="diagnostics-title">
       <div class="card-head">
-        <div><h2 id="diagnostics-title">四轮电机诊断</h2><p id="log-state" class="hint">连接后记录电机反馈。断开串口后仍可导出。</p></div>
+        <h2 id="diagnostics-title">最近底盘故障</h2><span id="fault-state" class="badge">未连接</span>
+      </div>
+      <p id="fault-summary" class="hint" role="status">连接配套固件后读取最近故障。</p>
+      <div class="card-head">
+        <p id="log-state" class="hint">连接后记录操作和故障事件。</p>
         <button id="export-log" class="primary" type="button" disabled>导出日志 CSV</button>
       </div>
-      <div id="motor-grid" class="motor-grid"></div>
     </section>
     <section class="card tune" aria-labelledby="tune-title">
       <div class="card-head">

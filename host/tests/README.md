@@ -4,17 +4,11 @@ test_heading_planner.cjs和原生service_test.c覆盖两区同距选N8、障碍�
 
 测试接口、串口和BSP均使用替身，不访问硬件。浏览器测试截图可用NAV_TEST_SCREENSHOT指定，默认写临时目录。
 
-# 时间窗与RX增量回归
+# 时间窗、CAN 接收和故障摘要
 
-build_native.ps1现在运行19组实际chassis_service.c测试及实际can_port.c的假HAL FIFO测试。tests/log_cases.json记录6份现场片段来源及回放假设。test_fault_log.cjs验证FAULT v2/v1及54列CSV；test_fault_browser.cjs验证配套页，可用NAV_TEST_SCREENSHOT指定测试截图，默认写系统临时目录。测试均不接真实硬件。
+`build_native.ps1` 编译实际的底盘服务和 CAN 端口，用替身验证时间窗、故障停车、故障摘要和接收处理。现场片段来源及回放假设见 `log_cases.json`。
 
-旧版“7类故障、50列CSV”的说明为历史记录；当前以本节及v2协议为准。
-
-# 故障快照增量测试
-
-`build_native.ps1`额外构建chassis_fault_test.exe，编译真实chassis_service.c和mecanum.c，用假BSP注入7类故障。`node tests/test_fault_log.cjs`验证字段、代次、int64和50列CSV；`node tests/test_fault_browser.cjs`通过实际C主机解析器验证自动5页读取、坏代次拒绝/恢复和断线导出，底盘状态为替身。测试用 `!fault` 不是MCU命令。
-
-原生测试需要MinGW GCC；浏览器测试需要Playwright和Chrome，沿用NAV_TEST_RUNNER/NAV_PLAYWRIGHT/NAV_BROWSER环境变量。运行网页不需要开发依赖。测试不访问硬件。
+`test_fault_log.cjs` 验证故障摘要的解析、旧版摘要兼容性和 10 列 CSV。`test_fault_browser.cjs` 通过实际 C 协议解析器验证故障显示、无效帧拒绝、同序号去重及断开后的导出。测试输入 `!fault` 由测试进程处理。截图路径可以通过 NAV_TEST_SCREENSHOT 指定。
 
 # 05 / 06 增量回归
 

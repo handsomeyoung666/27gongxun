@@ -23,9 +23,10 @@ int main(void){
     while(fgets(line,sizeof line,stdin)){
         if(strncmp(line,"!fault ",7)==0){
             unsigned source=(unsigned)atoi(line+7);uint32_t seq=test_fault.sequence+1;
-            test_fault=(chassis_fault_snapshot_t){.sequence=seq,.time_ms=test_now,.source=(chassis_fault_source_t)source,.error=PLATFORM_ERR_FAIL,.mode=CHASSIS_READY,.phase=CHASSIS_MOTION_LINE,.slot=source==5?2:255,.baseline_valid=true,.sample_dt_ms=20,.allowed_delta_counts=11051,.can_valid=true,
-                .can={.started=1,.tx_ok_count=UINT32_MAX,.tx_error_count=UINT32_MAX,.last_hal_error=UINT32_MAX,.last_esr=UINT32_MAX,.last_tx_error_tsr=UINT32_MAX}};
-            for(unsigned i=0;i<4;i++)test_fault.wheels[i]=(chassis_fault_wheel_t){.address=(uint8_t)(i+1),.previous_raw=-9007199254740993LL,.current_raw=-9007199254640993LL,.previous_ms=1000+i,.current_ms=1020+i,.position_valid=true,.flags_valid=true,.position_age_ms=20,.flags_age_ms=6500,.flags=3,.position_sequence=UINT32_MAX};
+            test_fault=(chassis_fault_summary_t){
+                .sequence=seq,.time_ms=test_now,.source=(chassis_fault_source_t)source,
+                .error=PLATFORM_ERR_FAIL,.slot=source==6?2:255
+            };
             test_mode=CHASSIS_FAULT;puts("!OK");fflush(stdout);continue;
         }
         if(strncmp(line,"!drive-init",11)==0){test_drive_begin();puts("!OK");fflush(stdout);continue;}

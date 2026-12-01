@@ -6,7 +6,6 @@
 #include "chassis_service.c"
 static uint32_t clock_ms;
 static bsp_zdt_state_t fake_wheels[4];
-static core_can_diag_t fake_can;
 static platform_err_t poll_error, motion_error, shutdown_error;
 static int query_error_slot=-1, stale_slot=-1, frozen_sequence_slot=-1;
 static unsigned flags_queries;
@@ -16,7 +15,6 @@ osMutexId_t osMutexNew(const osMutexAttr_t *a){(void)a;return &mutex_marker;}
 int osMutexAcquire(osMutexId_t m,uint32_t t){(void)m;(void)t;return osOK;}
 int osMutexRelease(osMutexId_t m){(void)m;return osOK;}
 uint32_t core_can_get_tick_ms(void){return clock_ms;}
-platform_err_t core_can_get_diag(en_core_can_t id,core_can_diag_t *out){assert(id==EN_CORE_CAN_ZDT);*out=fake_can;return PLATFORM_ERR_OK;}
 platform_err_t bsp_zdt_init(void){return PLATFORM_ERR_OK;}
 platform_err_t bsp_zdt_poll(void){return poll_error;}
 platform_err_t bsp_zdt_get_state(uint32_t i,bsp_zdt_state_t *out){assert(i<4);*out=fake_wheels[i];return PLATFORM_ERR_OK;}
@@ -33,7 +31,7 @@ static void step(void){clock_ms+=20;chassis_step();}
 static chassis_status_t current(void){chassis_status_t s;assert(chassis_get_status(&s)==0);return s;}
 static void boot_ready(void){
  for(unsigned i=0;i<4;i++)fake_wheels[i]=(bsp_zdt_state_t){.address=(uint8_t)(i+1),.flags=ZDT_FLAG_ENABLE,.position_raw=-9007199254740993LL};
- fake_can.started=1;assert(chassis_init()==0);step();step();step();assert(chassis_arm()==0);
+ assert(chassis_init()==0);step();step();step();assert(chassis_arm()==0);
  for(int i=0;i<30&&current().mode!=CHASSIS_READY;i++){step();}assert(current().mode==CHASSIS_READY);
 }
 static void move(void){assert(chassis_set_velocity(100,0,0)==0);step();assert(current().phase==CHASSIS_MOTION_VELOCITY);}
@@ -158,10 +156,23 @@ int main(int argc,char **argv){
   assert(chassis_set_pose(0,0,5.0f)==PLATFORM_ERR_OK);step();
   for(int i=0;i<10&&!current().odom_valid;i++)step();
   assert(current().odom_valid&&current().world_pose_set);
-  assert(chassis_move_to(100,0)==PLATFORM_ERR_OK);step();
+  chassis_tuning_t updated_tuning = configured_tuning;
+  updated_tuning.settle += 1.0f;
+  assert(chassis_move_to(100,0)==PLATFORM_ERR_OK);
+  assert(chassis_set_tuning(&updated_tuning)==PLATFORM_ERR_BUSY);
+  const request_t request = take_request();
+  assert(request.kind==LINE);
+  assert(chassis_set_tuning(&updated_tuning)==PLATFORM_ERR_BUSY);
+  apply_request(request,clock_ms);
+  publish_state();
+  step();
+  assert(chassis_set_tuning(&updated_tuning)==PLATFORM_ERR_BUSY);
   assert(motion.target.yaw_deg==5.0f&&fabsf(velocity_command.wz_deg_s)<0.01f);
   assert(motion.required_settle_samples==(unsigned)configured_tuning.settle);
   assert(chassis_stop()==PLATFORM_ERR_OK);step();
+  assert(chassis_set_tuning(&updated_tuning)==PLATFORM_ERR_OK);
+  chassis_tuning_t readback;
+  assert(chassis_get_tuning(&readback)==PLATFORM_ERR_OK&&readback.settle==updated_tuning.settle);
 
   assert(chassis_follow_segment(100,0,0,false,0)==PLATFORM_ERR_OK);step();
   assert(motion.target.yaw_deg==0.0f&&velocity_command.vx_mm_s>0.0f&&velocity_command.wz_deg_s<0.0f);
@@ -170,32 +181,32 @@ int main(int argc,char **argv){
   const chassis_velocity_t stopped={0};
   const chassis_pose_t aligned={100,0,0};
   for(unsigned i=0;i<4;++i){
-   assert(!mecanum_motion_step(&active_tuning,&example,aligned,stopped,false,0.02f,&cmd));
+   assert(!mecanum_motion_step(&configured_tuning,&example,aligned,stopped,false,0.02f,&cmd));
   }
   assert(cmd.vx_mm_s==0.0f&&cmd.vy_mm_s==0.0f);
-  assert(mecanum_motion_step(&active_tuning,&example,aligned,stopped,true,0.02f,&cmd));
+  assert(mecanum_motion_step(&configured_tuning,&example,aligned,stopped,true,0.02f,&cmd));
   assert(chassis_stop()==PLATFORM_ERR_OK);step();
 
-  assert(chassis_follow_segment(100,0,0,true,90.0f)==PLATFORM_ERR_OK);step();
-  assert(motion.phase==CHASSIS_MOTION_LINE&&motion.target.yaw_deg==0.0f&&motion.next_turn.angle_deg==90.0f);
+  assert(chassis_follow_segment(100,0,90.0f,true,360.0f)==PLATFORM_ERR_OK);step();
+  assert(motion.phase==CHASSIS_MOTION_LINE&&motion.target.yaw_deg==90.0f&&motion.next_turn.enabled&&motion.next_turn.yaw_deg==360.0f);
   example=motion;
-  assert(!mecanum_motion_step(&active_tuning,&example,(chassis_pose_t){100,0,5.0f},stopped,true,0.02f,&cmd));
-  assert(example.phase==CHASSIS_MOTION_LINE&&cmd.wz_deg_s<0.0f);
-  assert(!mecanum_motion_step(&active_tuning,&example,(chassis_pose_t){100,0,0},stopped,true,0.02f,&cmd));
+  assert(!mecanum_motion_step(&configured_tuning,&example,(chassis_pose_t){100,0,85.0f},stopped,true,0.02f,&cmd));
+  assert(example.phase==CHASSIS_MOTION_LINE&&cmd.wz_deg_s>0.0f);
+  assert(!mecanum_motion_step(&configured_tuning,&example,(chassis_pose_t){100,0,90.0f},stopped,true,0.02f,&cmd));
   assert(example.phase==CHASSIS_MOTION_LINE&&cmd.vx_mm_s==0.0f&&cmd.vy_mm_s==0.0f);
-  assert(!mecanum_motion_step(&active_tuning,&example,(chassis_pose_t){100,0,0},stopped,true,0.02f,&cmd));
-  assert(example.phase==CHASSIS_MOTION_TURN&&example.target.yaw_deg==90.0f&&cmd.wz_deg_s>0.0f);
-  const chassis_pose_t turned={100,0,90.0f};
-  const chassis_velocity_t still_turning={.wz_deg_s=active_tuning.stop_angular+1.0f};
-  assert(!mecanum_motion_step(&active_tuning,&example,(chassis_pose_t){100,0,89.0f},stopped,true,0.02f,&cmd));
-  assert(!mecanum_motion_step(&active_tuning,&example,turned,still_turning,true,0.02f,&cmd));
-  assert(!mecanum_motion_step(&active_tuning,&example,turned,stopped,false,0.02f,&cmd));
-  assert(mecanum_motion_step(&active_tuning,&example,turned,stopped,true,0.02f,&cmd));
+  assert(!mecanum_motion_step(&configured_tuning,&example,(chassis_pose_t){100,0,90.0f},stopped,true,0.02f,&cmd));
+  assert(example.phase==CHASSIS_MOTION_TURN&&example.target.yaw_deg==0.0f&&cmd.wz_deg_s<0.0f);
+  const chassis_pose_t turned={100,0,0.0f};
+  const chassis_velocity_t still_turning={.wz_deg_s=configured_tuning.stop_angular+1.0f};
+  assert(!mecanum_motion_step(&configured_tuning,&example,(chassis_pose_t){100,0,1.0f},stopped,true,0.02f,&cmd));
+  assert(!mecanum_motion_step(&configured_tuning,&example,turned,still_turning,true,0.02f,&cmd));
+  assert(!mecanum_motion_step(&configured_tuning,&example,turned,stopped,false,0.02f,&cmd));
+  assert(mecanum_motion_step(&configured_tuning,&example,turned,stopped,true,0.02f,&cmd));
   assert(cmd.vx_mm_s==0.0f&&cmd.vy_mm_s==0.0f&&cmd.wz_deg_s==0.0f);
 
   assert(chassis_stop()==PLATFORM_ERR_OK);step();
   assert(chassis_turn_90(CHASSIS_LEFT)==PLATFORM_ERR_OK);step();
-  assert(motion.phase==CHASSIS_MOTION_TURN&&motion.required_settle_samples==(unsigned)configured_tuning.settle);
+  assert(motion.phase==CHASSIS_MOTION_TURN&&motion.required_settle_samples==(unsigned)updated_tuning.settle);
  }else if(!strcmp(argv[1],"line-stop")){
   check_line_stop(1.0f, 0.0f);
   check_line_stop(0.0f, 1.0f);
@@ -213,11 +224,11 @@ int main(int argc,char **argv){
   assert(last_raw[2]==-9007199254640993LL);
   fake_wheels[2].position_raw-=200000;step();s=current();assert(s.mode==CHASSIS_READY&&s.fault.sequence==0&&last_raw[2]==-9007199254840993LL);
   motion_error=PLATFORM_ERR_FAIL;step();s=current();assert(s.mode==CHASSIS_FAULT&&s.fault.sequence==1&&s.fault.source==CHASSIS_FAULT_MOTION_TX);
-  assert(s.fault.sample_dt_ms==0&&s.fault.allowed_delta_counts==0);
-  chassis_fault_snapshot_t frozen=s.fault;shutdown_error=PLATFORM_ERR_TIMEOUT;fake_can.last_esr=0xdead;step();step();s=current();assert(memcmp(&frozen,&s.fault,sizeof frozen)==0);
+  assert(s.fault.error==PLATFORM_ERR_FAIL&&s.fault.slot==255&&s.fault.time_ms==clock_ms);
+  chassis_fault_summary_t frozen=s.fault;shutdown_error=PLATFORM_ERR_TIMEOUT;step();step();s=current();assert(memcmp(&frozen,&s.fault,sizeof frozen)==0);
   assert(chassis_disarm()==0);step();s=current();assert(memcmp(&frozen,&s.fault,sizeof frozen)==0);
   shutdown_error=0;assert(chassis_disarm()==0);for(int i=0;i<5;i++)step();assert(chassis_arm()==0);for(int i=0;i<30&&current().mode!=CHASSIS_READY;i++)step();assert(current().mode==CHASSIS_READY);
-  motion_error=0;move();motion_error=PLATFORM_ERR_FAIL;fake_can.tx_error_count=7;step();s=current();assert(s.fault.sequence==2&&s.fault.source==CHASSIS_FAULT_MOTION_TX&&s.fault.slot==255&&s.fault.can.tx_error_count==7);
+  motion_error=0;move();motion_error=PLATFORM_ERR_FAIL;step();s=current();assert(s.fault.sequence==2&&s.fault.source==CHASSIS_FAULT_MOTION_TX&&s.fault.slot==255);
  }else if(!strcmp(argv[1],"log-forward")){replay_log(0);
  }else if(!strcmp(argv[1],"log-reverse")){replay_log(1);
  }else if(!strcmp(argv[1],"log-forward3")){replay_log(2);
@@ -247,22 +258,39 @@ int main(int argc,char **argv){
  }else if(!strcmp(argv[1],"idle-rx")){
   move();poll_error=PLATFORM_ERR_FAIL;chassis_receive_poll();step();assert(current().mode==CHASSIS_FAULT&&current().fault.source==CHASSIS_FAULT_CAN_POLL);
  }else if(!strcmp(argv[1],"stop-short-window")){
-  move();assert(chassis_stop()==0);clock_ms+=4;
+  move();
+  const uint32_t sequence = current().action_sequence;
+  assert(chassis_set_velocity(50,0,0)==PLATFORM_ERR_OK);
+  assert(chassis_stop()==PLATFORM_ERR_OK);
+  assert(chassis_set_velocity(50,0,0)==PLATFORM_ERR_BUSY);
+  clock_ms+=4;
   for(unsigned i=0;i<4;i++){fake_wheels[i].position_ms=last_position_ms[i]+4;fake_wheels[i].position_sequence++;}
   chassis_step();assert(current().phase==CHASSIS_MOTION_IDLE&&current().mode==CHASSIS_READY&&last_group_zero);
+  assert(current().action_sequence==sequence&&current().action==CHASSIS_ACTION_CANCELLED);
  }else if(!strcmp(argv[1],"tx")){
-  move();motion_error=PLATFORM_ERR_FAIL;fake_can=(core_can_diag_t){.started=1,.tx_error_count=1,.last_hal_error=8,.last_esr=0x20,.last_tx_error_tsr=0x10};step();
-  chassis_status_t s=current();assert(s.fault.source==CHASSIS_FAULT_MOTION_TX&&s.fault.slot==255&&s.fault.phase==CHASSIS_MOTION_VELOCITY&&s.fault.can.last_esr==0x20);
+  move();motion_error=PLATFORM_ERR_FAIL;step();
+  chassis_status_t s=current();assert(s.fault.source==CHASSIS_FAULT_MOTION_TX&&s.fault.slot==255&&s.fault.error==PLATFORM_ERR_FAIL);
  }else if(!strcmp(argv[1],"query")){
-  wheel_events[3]=CHASSIS_WHEEL_EVENT_QUERY_TX;query_error_slot=1;step();assert(current().fault.source==CHASSIS_FAULT_QUERY_TX&&current().fault.slot==1);
+  query_error_slot=1;step();assert(current().fault.source==CHASSIS_FAULT_QUERY_TX&&current().fault.slot==1);
  }else if(!strcmp(argv[1],"timeout")){
   stale_slot=2;for(int i=0;i<12;i++)step();assert(current().fault.source==CHASSIS_FAULT_POSITION_TIMEOUT&&current().fault.slot==2);
  }else if(!strcmp(argv[1],"poll")){
-  poll_error=PLATFORM_ERR_FAIL;fake_can.last_esr=4;step();assert(current().fault.source==CHASSIS_FAULT_CAN_POLL&&current().fault.slot==255&&current().fault.can.last_esr==4);
+  poll_error=PLATFORM_ERR_FAIL;step();assert(current().fault.source==CHASSIS_FAULT_CAN_POLL&&current().fault.slot==255);
  }else if(!strcmp(argv[1],"motor")){
-  fake_wheels[1].faults=2;step();assert(current().fault.source==CHASSIS_FAULT_MOTOR_REPORT&&current().fault.slot==1&&current().fault.wheels[1].faults==2);
+  fake_wheels[1].faults=2;step();assert(current().fault.source==CHASSIS_FAULT_MOTOR_REPORT&&current().fault.slot==1);
+ }else if(!strcmp(argv[1],"arm-motor")){
+  assert(chassis_disarm()==PLATFORM_ERR_OK);step();
+  assert(chassis_arm()==PLATFORM_ERR_OK);
+  for(int i=0;i<30&&!(current().arm_confirmed_mask&1U);++i)step();
+  assert(current().mode==CHASSIS_ARMING&&(current().arm_confirmed_mask&1U));
+  /* The final all-wheel check must catch a new fault on an already confirmed wheel. */
+  fake_wheels[0].faults=2;
+  for(int i=0;i<30&&current().mode==CHASSIS_ARMING;++i)step();
+  const chassis_status_t s=current();
+  assert(s.mode==CHASSIS_FAULT&&s.fault.source==CHASSIS_FAULT_MOTOR_REPORT);
+  assert(s.fault.slot==0&&s.arm_failed_slot==0);
  }else if(!strcmp(argv[1],"stop")){
   move();motion_error=PLATFORM_ERR_FAIL;assert(chassis_stop()==0);step();assert(current().fault.source==CHASSIS_FAULT_STOP_TX);
  }else return 3;
- assert(flags_queries==queries||!strcmp(argv[1],"large-count"));printf("PASS actual chassis: %s; count guard removed, timeout/stop/diagnostics retained\n",argv[1]);return 0;
+ assert(flags_queries==queries||!strcmp(argv[1],"large-count")||!strcmp(argv[1],"arm-motor"));printf("PASS actual chassis: %s; count guard removed, timeout/stop/diagnostics retained\n",argv[1]);return 0;
 }

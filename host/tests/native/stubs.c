@@ -6,7 +6,7 @@
 uint32_t test_now;
 unsigned test_motion_calls;
 chassis_mode_t test_mode=CHASSIS_DISARMED;
-chassis_fault_snapshot_t test_fault;
+chassis_fault_summary_t test_fault;
 
 /* The route executor receives completion only when the test advances the fake chassis. */
 static bool simulate_drive;
@@ -78,8 +78,6 @@ static platform_err_t queue_drive(float x,float y,float yaw,bool turn){
 platform_err_t chassis_set_velocity(float x,float y,float z){return chassis_set_pose(x,y,z);}
 platform_err_t chassis_move_to(float x,float y){return simulate_drive?queue_drive(x,y,drive_pose.yaw_deg,false):chassis_set_pose(x,y,0);}
 platform_err_t chassis_turn_90(chassis_turn_t dir){return chassis_set_pose(0,0,(float)dir);}
-platform_err_t chassis_move_then_turn_90(float x,float y,chassis_turn_t dir){return chassis_set_pose(x,y,(float)dir);}
-platform_err_t chassis_move_to_heading(float x,float y,float z){return simulate_drive?queue_drive(x,y,z,true):chassis_set_pose(x,y,z);}
 
 platform_err_t chassis_follow_segment(float x,float y,float travel_yaw,bool turn,float end_yaw){
     const platform_err_t result=queue_drive(x,y,turn?end_yaw:travel_yaw,turn);

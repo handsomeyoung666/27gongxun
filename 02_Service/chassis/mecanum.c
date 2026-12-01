@@ -250,8 +250,6 @@ bool mecanum_motion_step(const chassis_tuning_t *tuning, mecanum_motion_t *motio
         const float yaw_error = mecanum_wrap_deg(motion->target.yaw_deg - pose.yaw_deg);
         const bool line_stopped = motion->line_braking && at_position && translation_command_zero &&
                                   translation_stopped && rotation_stopped && fabsf(yaw_error) <= tuning->yaw_tol;
-        const mecanum_turn_goal_t next_turn = motion->next_turn;
-        const bool turns_next = next_turn.absolute || next_turn.angle_deg != 0.0f;
         if (!settled(motion, line_stopped, new_feedback)) {
             motion->world_command = mecanum_ramp(tuning, motion->world_command,
                 line_target(tuning, motion, pose, position_error_mm, remaining_mm, yaw_error), dt_s);
@@ -264,12 +262,11 @@ bool mecanum_motion_step(const chassis_tuning_t *tuning, mecanum_motion_t *motio
                                           -s * world.vx_mm_s + c * world.vy_mm_s, world.wz_deg_s};
             return false;
         }
-        if (!turns_next) {
+        if (!motion->next_turn.enabled) {
             *command = (chassis_velocity_t){0};
             return true;
         }
-        const float target_yaw = next_turn.absolute ? next_turn.angle_deg : pose.yaw_deg + next_turn.angle_deg;
-        start_turn_to_heading(motion, pose, target_yaw, next_turn.settle_samples);
+        start_turn_to_heading(motion, pose, motion->next_turn.yaw_deg, motion->required_settle_samples);
     }
 
     /* 使用最短角差确定转向 在到位容差内累计停稳样本 */
