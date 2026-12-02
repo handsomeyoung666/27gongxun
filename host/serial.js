@@ -18,28 +18,45 @@ function encodeFrame(id, command) {
 }
 
 class FrameReader {
-  constructor(onFrame) {
+  constructor(onFrame, onJsonLine) {
     this.onFrame = onFrame;
+    this.onJsonLine = onJsonLine;
     this.buffer = null;
+    this.json = false;
   }
 
   push(bytes) {
     for (const byte of bytes) {
       if (byte === 64) {
         this.buffer = "";
-      } else if (this.buffer !== null && byte === 10) {
-        const raw = this.buffer;
-        this.buffer = null;
-        const match = /^([0-9]{1,9}) ([A-Z]+)((?: -?\d{1,10})*)\*([0-9A-F]{4})$/.exec(raw);
-        if (match && crc16(raw.slice(0, -5)) === parseInt(match[4], 16)) {
-          const values = match[3] ? match[3].trim().split(" ").map(Number) : [];
-          this.onFrame(Number(match[1]), match[2], values);
+        this.json = false;
+      } else if (this.buffer === null) {
+        if (byte === 123 && this.onJsonLine) {
+          this.buffer = "{";
+          this.json = true;
         }
-      } else if (this.buffer !== null && byte >= 32 && byte <= 126 && this.buffer.length < 255) {
+      } else if (byte === 10) {
+        this.finish();
+      } else if (((byte >= 32 && byte <= 126) || (this.json && byte === 13)) &&
+                 this.buffer.length < (this.json ? 320 : 255)) {
         this.buffer += String.fromCharCode(byte);
       } else {
         this.buffer = null;
       }
+    }
+  }
+
+  finish() {
+    const raw = this.buffer;
+    this.buffer = null;
+    if (this.json) {
+      this.onJsonLine(raw.trimEnd());
+      return;
+    }
+    const match = /^([0-9]{1,9}) ([A-Z]+)((?: -?\d{1,10})*)\*([0-9A-F]{4})$/.exec(raw);
+    if (match && crc16(raw.slice(0, -5)) === parseInt(match[4], 16)) {
+      const values = match[3] ? match[3].trim().split(" ").map(Number) : [];
+      this.onFrame(Number(match[1]), match[2], values);
     }
   }
 }
@@ -56,9 +73,10 @@ function deviceError(code) {
 }
 
 class SerialLink {
-  constructor(onMessage, onClose) {
+  constructor(onMessage, onClose, onJsonLine) {
     this.onMessage = onMessage;
     this.onClose = onClose;
+    this.onJsonLine = onJsonLine;
     this.connection = null;
     this.closing = null;
     this.nextId = 1;
@@ -90,7 +108,9 @@ class SerialLink {
       }
       else if (verb === request.expected) request.resolve(data);
       else request.reject(new Error("固件回复格式不匹配"));
-    });
+    }, this.onJsonLine && (line => {
+      if (this.connection === connection) this.onJsonLine(line);
+    }));
     connection.reading = this.read(connection, parser);
     return connection;
   }

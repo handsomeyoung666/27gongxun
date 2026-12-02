@@ -45,6 +45,8 @@ uint32_t osKernelGetTickFreq(void){return 1000;}
 void osDelay(uint32_t ticks){test_now+=ticks;}
 uint32_t HAL_GetTick(void){return test_now;}
 bool host_uart_write(const char *data,size_t size){fwrite(data,1,size,stdout);fflush(stdout);return true;}
+bool host_uart_log_busy(void){return false;}
+bool host_uart_start_log(const char *data,size_t size){return host_uart_write(data,size);}
 bool host_uart_faulted(void){return false;}
 bool host_uart_restart(void){return true;}
 bool host_uart_read(uint8_t *byte){(void)byte;return false;}

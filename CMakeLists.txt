@@ -60,6 +60,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     03_BSP/bsp_imu/src/wt_imu.c
     03_BSP/bsp_imu/src/wt_imu_adaption.c
     03_BSP/bsp_m8010/src/bsp_m8010.c
+    03_BSP/bsp_qr/src/bsp_qr.c
+    03_BSP/bsp_tjc/src/bsp_tjc.c
     04_Platform/can/src/can_port.c
     04_Platform/usart/src/imu_uart_port.c
     04_Platform/usart/src/host_uart_port.c
@@ -74,6 +76,8 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     03_BSP/bsp_zdt/inc
     03_BSP/bsp_imu/inc
     03_BSP/bsp_m8010/inc
+    03_BSP/bsp_qr/inc
+    03_BSP/bsp_tjc/inc
     04_Platform/can/inc
     04_Platform/usart/inc
     04_Platform/common

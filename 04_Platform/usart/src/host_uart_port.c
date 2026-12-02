@@ -5,6 +5,7 @@
 #include "host_uart_port.h"
 
 #include "board_host_config.h"
+#include "bsp_qr.h"
 #include "usart.h"
 
 #define HOST_RX_CAPACITY 512U
@@ -14,6 +15,8 @@ static volatile uint8_t rx_queue[HOST_RX_CAPACITY];
 static volatile unsigned head, tail;
 static volatile bool rx_fault = true;
 static uint8_t received;
+static bool log_pending;
+static uint32_t log_started_ms;
 
 bool host_uart_restart(void)
 {
@@ -48,13 +51,40 @@ bool host_uart_write(const char *data, size_t size)
                              BOARD_HOST_TX_TIMEOUT_MS) == HAL_OK;
 }
 
+bool host_uart_log_busy(void)
+{
+    if (log_pending && port->gState == HAL_UART_STATE_BUSY_TX) {
+        if (HAL_GetTick() - log_started_ms < BOARD_HOST_LOG_TX_TIMEOUT_MS) {
+            return true;
+        }
+        (void)HAL_UART_AbortTransmit(port);
+    }
+    log_pending = false;
+    return false;
+}
+
+bool host_uart_start_log(const char *data, size_t size)
+{
+    if (log_pending || size == 0U || size > UINT16_MAX ||
+        HAL_UART_Transmit_IT(port, (const uint8_t *)data, (uint16_t)size) != HAL_OK) {
+        return false;
+    }
+    log_pending = true;
+    log_started_ms = HAL_GetTick();
+    return true;
+}
+
 /**
  * @brief 缓存收到的字节并继续接收
  * @param uart 触发接收完成的串口句柄
  */
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *uart)
 {
-    if (uart != port || rx_fault || uart->ErrorCode != HAL_UART_ERROR_NONE) {
+    if (uart != port) {
+        bsp_qr_on_rx_complete(uart);
+        return;
+    }
+    if (rx_fault || uart->ErrorCode != HAL_UART_ERROR_NONE) {
         return;
     }
     const unsigned next = (head + 1U) % HOST_RX_CAPACITY;

@@ -1,4 +1,5 @@
 #include "bsp_m8010.h"
+#include "board_m8010_config.h"
 
 #include <stdbool.h>
 #include <math.h>
@@ -10,7 +11,8 @@ enum {
     M8010_MODE_STOP = 0,
     M8010_MODE_FOC = 1,
     M8010_IO_TIMEOUT_MS = 3,
-    M8010_FEEDBACK_MAX_AGE_MS = 50
+    M8010_FEEDBACK_MAX_AGE_MS = 50,
+    M8010_COMMAND_MAX_STEP_MS = 15
 };
 
 /* GO-M8010-6 的位置计数每转 32768，转子到输出轴减速比为 6.33。 */
@@ -30,7 +32,8 @@ static uint32_t feedback_ms;
 static bool feedback_valid;
 
 static float target_deg;
-static float command_deg;
+static double command_deg;
+static float command_speed_deg_s;
 static uint32_t command_ms;
 static bool target_pending;
 static bool position_active;
@@ -55,7 +58,7 @@ static void write_u16(uint8_t *data, uint16_t value)
     data[1] = (uint8_t)(value >> 8);
 }
 
-static void encode_command(uint8_t *frame, uint8_t mode, int32_t counts)
+static void encode_command(uint8_t *frame, uint8_t mode, int32_t counts, float speed_deg_s)
 {
     frame[0] = 0xFEU;
     frame[1] = 0xEEU;
@@ -67,6 +70,9 @@ static void encode_command(uint8_t *frame, uint8_t mode, int32_t counts)
     frame[9] = (uint8_t)(raw >> 16);
     frame[10] = (uint8_t)(raw >> 24);
     if (mode == M8010_MODE_FOC) {
+        const float speed_counts = speed_deg_s * settings.direction / M8010_SPEED_PER_COUNT;
+        const int16_t speed = (int16_t)lroundf(fmaxf(INT16_MIN, fminf(INT16_MAX, speed_counts)));
+        write_u16(&frame[5], (uint16_t)speed);
         write_u16(&frame[11], (uint16_t)(settings.kp * 1280.0f));
         write_u16(&frame[13], (uint16_t)(settings.kd * 1280.0f));
     }
@@ -94,10 +100,10 @@ static platform_err_t decode_feedback(void)
     return PLATFORM_ERR_OK;
 }
 
-static platform_err_t exchange(uint8_t mode, int32_t target)
+static platform_err_t exchange(uint8_t mode, int32_t target, float speed_deg_s)
 {
     uint8_t tx[M8010_TX_SIZE] = {0};
-    encode_command(tx, mode, target);
+    encode_command(tx, mode, target, speed_deg_s);
     feedback_valid = false;
 
     /* 自动方向收发器在最后一位后自行接收，发送前先挂好 RX DMA。 */
@@ -137,10 +143,9 @@ static float measured_angle(void)
     return (float)(offset * settings.direction / M8010_COUNTS_PER_OUTPUT_DEG);
 }
 
-static bool target_counts(float angle_deg, int32_t *counts)
+static bool target_counts(double angle_deg, int32_t *counts)
 {
-    const double raw = zero_counts +
-                       (double)angle_deg * settings.direction * M8010_COUNTS_PER_OUTPUT_DEG;
+    const double raw = zero_counts + angle_deg * settings.direction * M8010_COUNTS_PER_OUTPUT_DEG;
     if (raw < INT32_MIN || raw > INT32_MAX) {
         return false;
     }
@@ -152,6 +157,34 @@ static void cancel_target(void)
 {
     target_pending = false;
     position_active = false;
+    command_speed_deg_s = 0.0f;
+}
+
+static void advance_command(uint32_t elapsed_ms)
+{
+    /* 轮询推迟时不一次补齐位移。 */
+    const float dt = fminf((float)elapsed_ms, M8010_COMMAND_MAX_STEP_MS) * 0.001f;
+    const double delta = target_deg - command_deg;
+    const float direction = delta < 0.0 ? -1.0f : 1.0f;
+    const float remaining = (float)fabs(delta);
+    const float max_speed_change = BOARD_M8010_ACCEL_DEG_S2 * dt;
+    /* 本次位置积分后仍留出 v²/(2a) 的制动距离。 */
+    const float half_change = max_speed_change * 0.5f;
+    const float brake_budget = 2.0f * BOARD_M8010_ACCEL_DEG_S2 * remaining
+                               - max_speed_change * command_speed_deg_s * direction;
+    const float brake_speed = fmaxf(0.0f, sqrtf(fmaxf(0.0f, half_change * half_change + brake_budget)) - half_change);
+    const float desired_speed = direction * fminf(settings.max_command_deg_s, brake_speed);
+    const float change = fmaxf(-max_speed_change, fminf(max_speed_change, desired_speed - command_speed_deg_s));
+    const float next_speed = command_speed_deg_s + change;
+    const float step = (command_speed_deg_s + next_speed) * 0.5f * dt;
+    const bool within_half_count = fabs(delta) <= 0.5 / M8010_COUNTS_PER_OUTPUT_DEG;
+    if (step * direction >= fabs(delta) || (within_half_count && fabsf(command_speed_deg_s) <= max_speed_change)) {
+        command_deg = target_deg;
+        command_speed_deg_s = 0.0f;
+    } else {
+        command_deg += step;
+        command_speed_deg_s = next_speed;
+    }
 }
 
 static bool valid_gains(float kp, float kd)
@@ -185,7 +218,7 @@ platform_err_t bsp_m8010_init(UART_HandleTypeDef *uart, const bsp_m8010_config_t
 
     port = uart;
     settings = *config;
-    const platform_err_t result = exchange(M8010_MODE_STOP, 0);
+    const platform_err_t result = exchange(M8010_MODE_STOP, 0, 0.0f);
     if (result != PLATFORM_ERR_OK || feedback_mode != M8010_MODE_STOP) {
         port = NULL;
         return result == PLATFORM_ERR_OK ? PLATFORM_ERR_FAIL : result;
@@ -202,9 +235,10 @@ platform_err_t bsp_m8010_poll(void)
     }
 
     const uint32_t now = HAL_GetTick();
-    const bool expired = target_pending && !feedback_fresh(now);
-    if (expired) {
+    if (target_pending && now - feedback_ms >= M8010_FEEDBACK_MAX_AGE_MS) {
         cancel_target();
+        (void)exchange(M8010_MODE_STOP, 0, 0.0f);
+        return PLATFORM_ERR_TIMEOUT;
     }
 
     uint8_t mode = M8010_MODE_STOP;
@@ -215,10 +249,12 @@ platform_err_t bsp_m8010_poll(void)
             /* 首帧直接使用实测计数，避免使能瞬间发生位置阶跃。 */
             counts = measured_counts;
             command_deg = measured_angle();
+            command_speed_deg_s = 0.0f;
         } else {
-            const float step = settings.max_command_deg_s * ((now - command_ms) * 0.001f);
-            const float delta = target_deg - command_deg;
-            command_deg = fabsf(delta) <= step ? target_deg : command_deg + copysignf(step, delta);
+            /* 短时丢包只重发上一次下发角，有新反馈后才继续推进。 */
+            if (feedback_valid) {
+                advance_command(now - command_ms);
+            }
             if (!target_counts(command_deg, &counts)) {
                 cancel_target();
                 return PLATFORM_ERR_FAIL;
@@ -226,15 +262,26 @@ platform_err_t bsp_m8010_poll(void)
         }
     }
 
-    const platform_err_t result = exchange(mode, counts);
-    if (result != PLATFORM_ERR_OK || motor_error != 0U) {
+    const platform_err_t result = exchange(mode, counts, command_speed_deg_s);
+    if (result != PLATFORM_ERR_OK) {
+        command_speed_deg_s = 0.0f;
+        if (target_pending) {
+            if (HAL_GetTick() - feedback_ms < M8010_FEEDBACK_MAX_AGE_MS) {
+                return PLATFORM_ERR_BUSY;
+            }
+            cancel_target();
+            return PLATFORM_ERR_TIMEOUT;
+        }
+        return result;
+    }
+    if (motor_error != 0U) {
         cancel_target();
-        return result == PLATFORM_ERR_OK ? PLATFORM_ERR_FAIL : result;
+        return PLATFORM_ERR_FAIL;
     }
 
     position_active = target_pending;
     command_ms = now;
-    return expired ? PLATFORM_ERR_TIMEOUT : PLATFORM_ERR_OK;
+    return PLATFORM_ERR_OK;
 }
 
 platform_err_t bsp_m8010_get_angle_deg(float *angle_deg)
@@ -270,6 +317,7 @@ platform_err_t bsp_m8010_get_feedback(bsp_m8010_feedback_t *out)
         .encoder_counts = measured_counts,
         .angle_deg = measured_angle(),
         .speed_deg_s = measured_speed_deg_s,
+        .command_deg = command_deg,
         .age_ms = now - feedback_ms,
         .mode = feedback_mode,
         .motor_error = motor_error,
@@ -324,7 +372,7 @@ platform_err_t bsp_m8010_stop(void)
         return PLATFORM_ERR_NOT_INITIALIZED;
     }
     cancel_target();
-    const platform_err_t result = exchange(M8010_MODE_STOP, 0);
+    const platform_err_t result = exchange(M8010_MODE_STOP, 0, 0.0f);
     return result == PLATFORM_ERR_OK && feedback_mode != M8010_MODE_STOP ?
            PLATFORM_ERR_FAIL : result;
 }

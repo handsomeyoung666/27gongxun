@@ -1,28 +1,62 @@
 #include "m8010_diag.h"
 
 #include <math.h>
+#include "board_m8010_config.h"
 #include "usart.h"
 
 #define R_POLL_MS 10U
-#define R_SETTLE_MS 5000U
-#define R_MAX_MOVE_MS 600000U
-#define R_ANGLE_TOLERANCE_DEG 0.3f
-#define R_SPEED_TOLERANCE_DEG_S 1.0f
-#define R_SETTLE_SAMPLES 3U
+#define R_SETTLE_WINDOW_MS 150U
+#define R_SETTLE_MAX_SPEED_DEG_S 10.0f
+#define R_MODE_MISMATCH_SAMPLES 3U
 
 static m8010_diag_state_t state;
-static platform_err_t stop_reason;
 static uint32_t last_poll_ms;
-static uint32_t move_started_ms;
-static uint32_t move_timeout_ms;
-static unsigned settled_samples;
+static bool settling;
+static uint32_t settle_start_ms;
+static unsigned mode_mismatch_samples;
 
-static void request_stop(platform_err_t reason)
+static void request_stop(platform_err_t reason, m8010_diag_issue_t issue)
 {
     if (state.phase != M8010_DIAG_OFF) {
         state.phase = M8010_DIAG_STOPPING;
-        state.error = stop_reason = reason;
+        state.error = reason;
+        state.issue = issue;
+        mode_mismatch_samples = 0U;
     }
+}
+
+static void update_stopped_state(platform_err_t result, const bsp_m8010_feedback_t *feedback)
+{
+    if (feedback != NULL && feedback->motor_error != 0U) {
+        state.phase = M8010_DIAG_FAULT;
+        state.error = PLATFORM_ERR_FAIL;
+        state.issue = M8010_DIAG_ISSUE_DEVICE;
+        return;
+    }
+    /* 电机报码后，只有健康的停止模式反馈才能恢复接收目标。 */
+    if (state.phase == M8010_DIAG_FAULT && (feedback == NULL || feedback->mode != 0U)) {
+        return;
+    }
+    state.phase = M8010_DIAG_READY;
+    state.error = result;
+    state.issue = result == PLATFORM_ERR_OK ? M8010_DIAG_ISSUE_NONE : M8010_DIAG_ISSUE_FEEDBACK;
+    if (feedback != NULL && feedback->mode != 0U) {
+        state.error = PLATFORM_ERR_BUSY;
+        state.issue = M8010_DIAG_ISSUE_MODE;
+    }
+}
+
+static bool speed_settled(const bsp_m8010_feedback_t *feedback, uint32_t now)
+{
+    if (!feedback->final_target_sent || fabsf(feedback->speed_deg_s) > R_SETTLE_MAX_SPEED_DEG_S) {
+        settling = false;
+        return false;
+    }
+    if (!settling) {
+        settling = true;
+        settle_start_ms = now;
+    }
+    return now - settle_start_ms >= R_SETTLE_WINDOW_MS;
 }
 
 platform_err_t m8010_diag_open(uint8_t id, int8_t direction)
@@ -33,48 +67,32 @@ platform_err_t m8010_diag_open(uint8_t id, int8_t direction)
     if (id > 14U || (direction != 1 && direction != -1)) {
         return PLATFORM_ERR_PARAM;
     }
-    const bool same_motor = state.phase != M8010_DIAG_OFF && state.id == id;
-    const uint16_t kp = same_motor ? state.kp_x1000 : 1U;
-    const uint16_t kd = same_motor ? state.kd_x1000 : 1U;
     if (state.phase != M8010_DIAG_OFF) {
         const platform_err_t result = bsp_m8010_close();
         if (result != PLATFORM_ERR_OK) {
-            request_stop(result);
+            request_stop(result, M8010_DIAG_ISSUE_FEEDBACK);
             return result;
         }
     }
     /* 此阶段仅发送停止并读取编码器。 */
     const bsp_m8010_config_t config = {
         .id = id, .direction = direction,
-        .max_command_deg_s = 1.0f,
-        .kp = kp / 1000.0f, .kd = kd / 1000.0f
+        .max_command_deg_s = BOARD_M8010_SPEED_DEG_S,
+        .kp = BOARD_M8010_KP_X1000 / 1000.0f,
+        .kd = BOARD_M8010_KD_X1000 / 1000.0f
     };
     const platform_err_t result = bsp_m8010_init(&huart5, &config);
     state = (m8010_diag_state_t){
         .phase = result == PLATFORM_ERR_OK ? M8010_DIAG_READY : M8010_DIAG_OFF,
-        .error = result, .id = id, .direction = direction, .kp_x1000 = kp, .kd_x1000 = kd
+        .error = result, .id = id, .direction = direction,
+        .issue = result == PLATFORM_ERR_OK ? M8010_DIAG_ISSUE_NONE : M8010_DIAG_ISSUE_FEEDBACK
     };
     last_poll_ms = HAL_GetTick();
+    mode_mismatch_samples = 0U;
     return result;
 }
 
-platform_err_t m8010_diag_gains(uint16_t kp_x1000, uint16_t kd_x1000)
-{
-    if (state.phase == M8010_DIAG_OFF) {
-        return PLATFORM_ERR_NOT_INITIALIZED;
-    }
-    if (m8010_diag_busy()) {
-        return PLATFORM_ERR_BUSY;
-    }
-    const platform_err_t result = bsp_m8010_set_gains(kp_x1000 / 1000.0f, kd_x1000 / 1000.0f);
-    if (result == PLATFORM_ERR_OK) {
-        state.kp_x1000 = kp_x1000;
-        state.kd_x1000 = kd_x1000;
-    }
-    return result;
-}
-
-platform_err_t m8010_diag_move(float target, float rate_deg_s)
+platform_err_t m8010_diag_move(float target)
 {
     if (state.phase == M8010_DIAG_OFF) {
         return PLATFORM_ERR_NOT_INITIALIZED;
@@ -90,21 +108,17 @@ platform_err_t m8010_diag_move(float target, float rate_deg_s)
     if (feedback.motor_error != 0U || state.phase == M8010_DIAG_FAULT) {
         return PLATFORM_ERR_FAIL;
     }
-    if (!isfinite(target) || !isfinite(rate_deg_s) || rate_deg_s <= 0.0f) {
-        return PLATFORM_ERR_PARAM;
+    if (feedback.mode != (state.phase == M8010_DIAG_HOLDING ? 1U : 0U)) {
+        return PLATFORM_ERR_BUSY;
     }
-    const float travel_ms = fabsf(target - feedback.angle_deg) * 1000.0f / rate_deg_s;
-    if (travel_ms > R_MAX_MOVE_MS - R_SETTLE_MS) {
-        return PLATFORM_ERR_PARAM;
-    }
-    const platform_err_t result = bsp_m8010_move(target, rate_deg_s);
+    const platform_err_t result = bsp_m8010_set_target_angle_deg(target);
     if (result == PLATFORM_ERR_OK) {
         state.target_deg = target;
+        state.command_valid = false;
         state.phase = M8010_DIAG_MOVING;
         state.error = PLATFORM_ERR_OK;
-        settled_samples = 0U;
-        move_started_ms = HAL_GetTick();
-        move_timeout_ms = (uint32_t)ceilf(travel_ms) + R_SETTLE_MS;
+        state.issue = M8010_DIAG_ISSUE_NONE;
+        settling = false;
     }
     return result;
 }
@@ -112,7 +126,7 @@ platform_err_t m8010_diag_move(float target, float rate_deg_s)
 void m8010_diag_stop(void)
 {
     if (state.phase != M8010_DIAG_READY && state.phase != M8010_DIAG_STOPPING) {
-        request_stop(PLATFORM_ERR_OK);
+        request_stop(PLATFORM_ERR_OK, M8010_DIAG_ISSUE_NONE);
     }
 }
 
@@ -137,54 +151,55 @@ void m8010_diag_step(void)
     if (state.phase == M8010_DIAG_STOPPING) {
         const platform_err_t result = bsp_m8010_stop();
         if (result == PLATFORM_ERR_OK) {
-            state.phase = stop_reason == PLATFORM_ERR_OK ? M8010_DIAG_READY : M8010_DIAG_FAULT;
-            state.error = stop_reason;
+            bsp_m8010_feedback_t feedback;
+            const bool has_feedback = bsp_m8010_get_feedback(&feedback) == PLATFORM_ERR_OK;
+            update_stopped_state(result, has_feedback ? &feedback : NULL);
         } else {
             state.error = result;
+            if (state.issue == M8010_DIAG_ISSUE_NONE) {
+                state.issue = M8010_DIAG_ISSUE_FEEDBACK;
+            }
         }
         return;
     }
 
     const bool active = state.phase == M8010_DIAG_MOVING || state.phase == M8010_DIAG_HOLDING;
     const platform_err_t result = bsp_m8010_poll();
-    if (result != PLATFORM_ERR_OK) {
-        if (active) {
-            request_stop(result);
-        } else {
-            state.phase = M8010_DIAG_FAULT;
-            state.error = result;
-        }
-        return;
-    }
+    bsp_m8010_feedback_t feedback;
+    const bool has_feedback = bsp_m8010_get_feedback(&feedback) == PLATFORM_ERR_OK;
     if (!active) {
-        bsp_m8010_feedback_t feedback;
-        if (bsp_m8010_get_feedback(&feedback) == PLATFORM_ERR_OK && feedback.mode != 0U) {
-            request_stop(PLATFORM_ERR_FAIL);
-        }
+        update_stopped_state(result, has_feedback ? &feedback : NULL);
         return;
     }
 
-    bsp_m8010_feedback_t feedback;
-    if (bsp_m8010_get_feedback(&feedback) != PLATFORM_ERR_OK) {
-        request_stop(PLATFORM_ERR_FAIL);
+    if (result == PLATFORM_ERR_BUSY && !has_feedback) {
+        state.error = result;
+        state.issue = M8010_DIAG_ISSUE_FEEDBACK;
+        settling = false;
         return;
     }
+    if (result != PLATFORM_ERR_OK || !has_feedback) {
+        request_stop(result != PLATFORM_ERR_OK ? result : PLATFORM_ERR_FAIL,
+                     has_feedback && feedback.motor_error != 0U ?
+                         M8010_DIAG_ISSUE_DEVICE : M8010_DIAG_ISSUE_FEEDBACK);
+        return;
+    }
+    state.error = PLATFORM_ERR_OK;
+    state.issue = M8010_DIAG_ISSUE_NONE;
+    state.command_deg = feedback.command_deg;
+    state.command_valid = true;
+    if (feedback.mode != 1U) {
+        settling = false;
+        if (++mode_mismatch_samples >= R_MODE_MISMATCH_SAMPLES) {
+            request_stop(PLATFORM_ERR_FAIL, M8010_DIAG_ISSUE_MODE);
+        }
+        return;
+    }
+    mode_mismatch_samples = 0U;
     if (state.phase == M8010_DIAG_HOLDING) {
-        if (feedback.mode != 1U) {
-            request_stop(PLATFORM_ERR_FAIL);
-        }
         return;
     }
-    if (now - move_started_ms >= move_timeout_ms) {
-        request_stop(PLATFORM_ERR_TIMEOUT);
-        return;
-    }
-    if (feedback.final_target_sent && fabsf(feedback.angle_deg - state.target_deg) <= R_ANGLE_TOLERANCE_DEG &&
-        fabsf(feedback.speed_deg_s) <= R_SPEED_TOLERANCE_DEG_S) {
-        if (++settled_samples >= R_SETTLE_SAMPLES) {
-            state.phase = M8010_DIAG_HOLDING;
-        }
-    } else {
-        settled_samples = 0U;
+    if (speed_settled(&feedback, now)) {
+        state.phase = M8010_DIAG_HOLDING;
     }
 }

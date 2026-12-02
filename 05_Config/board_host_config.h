@@ -17,4 +17,8 @@
 /** @brief 单个串口应答允许占用的最长发送时间 单位毫秒 */
 #define BOARD_HOST_TX_TIMEOUT_MS 40U
 
+/** @brief UART4 日志的周期与中断发送超时，单位毫秒 */
+#define BOARD_HOST_R_LOG_PERIOD_MS 200U
+#define BOARD_HOST_LOG_TX_TIMEOUT_MS 32U
+
 #endif

@@ -19,6 +19,7 @@ typedef struct {
     int32_t encoder_counts;
     float angle_deg;
     float speed_deg_s;
+    float command_deg;
     uint32_t age_ms;
     uint8_t mode;
     uint8_t motor_error;
@@ -36,8 +37,9 @@ typedef struct {
 platform_err_t bsp_m8010_init(UART_HandleTypeDef *uart, const bsp_m8010_config_t *config);
 
 /*
- * 周期执行一轮收发，建议每 5～10 ms 调用。首次运动从最新反馈位置起步。
- * 收发失败、电机报错或运动期间反馈过期会取消本次目标，恢复后需重新设置目标。
+ * 周期执行一轮收发，建议每 5～10 ms 调用。首次运动从最新反馈位置起步，
+ * 下发角和期望速度一起加减速。运动期间短时丢包会返回 BUSY，保持下发角并将期望速度置零。
+ * 反馈超过有效期或电机报错会取消目标，恢复后需重新设置目标。
  */
 platform_err_t bsp_m8010_poll(void);
 

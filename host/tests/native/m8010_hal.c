@@ -14,7 +14,8 @@ UART_HandleTypeDef huart5 = {
 
 int32_t test_r_counts = -23456;
 int32_t test_r_target;
-unsigned test_r_mode, test_r_kp, test_r_kd, test_r_fault, test_r_bad_crc;
+int16_t test_r_speed;
+unsigned test_r_mode, test_r_kp, test_r_kd, test_r_fault, test_r_bad_crc, test_r_timeout;
 bool test_r_follow = true;
 static uint8_t *rx;
 
@@ -60,10 +61,15 @@ HAL_StatusTypeDef HAL_UART_Transmit(UART_HandleTypeDef *port, const uint8_t *buf
         }
     }
 
+    if (test_r_timeout) {
+        return HAL_TIMEOUT;
+    }
     memset(rx, 0, 16U);
     rx[0] = 0xFDU;
     rx[1] = 0xEEU;
     rx[2] = buffer[2];
+    rx[5] = (uint8_t)test_r_speed;
+    rx[6] = (uint8_t)((uint16_t)test_r_speed >> 8);
     for (unsigned i = 0; i < 4; ++i) {
         rx[7 + i] = (uint8_t)((uint32_t)test_r_counts >> (8 * i));
     }

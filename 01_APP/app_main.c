@@ -1,10 +1,12 @@
 /**
  * @file
- * @brief 用 CMSIS RTOS2 调度底盘任务
+ * @brief 用 CMSIS RTOS2 调度应用任务
  */
 #include "app_main.h"
 
 #include "board_chassis_config.h"
+#include "bsp_qr.h"
+#include "bsp_tjc.h"
 #include "chassis_host.h"
 #include "chassis_service.h"
 #include "navigation_service.h"
@@ -52,6 +54,33 @@ static void navigation_task(void *argument)
     }
 }
 
+static void qr_display_task(void *argument)
+{
+    (void)argument;
+    static const char *const widgets[] = {"t0", "t2", "t3", "t4"};
+    _Static_assert(sizeof widgets / sizeof widgets[0] == BSP_QR_GROUP_COUNT,
+                   "A display widget is required for each QR group");
+    const uint32_t period = (osKernelGetTickFreq() * 10U + 999U) / 1000U;
+
+    while (bsp_qr_start() != PLATFORM_ERR_OK) {
+        (void)osDelay(period);
+    }
+
+    bsp_qr_code_t code;
+    unsigned next_group = BSP_QR_GROUP_COUNT;
+    for (;;) {
+        if (bsp_qr_read(&code)) {
+            next_group = 0U;
+        }
+        /* 发送失败时下次重试，有新扫码结果时从第一组重新发送。 */
+        while (next_group < BSP_QR_GROUP_COUNT &&
+               bsp_tjc_set_text(widgets[next_group], code.group[next_group]) == PLATFORM_ERR_OK) {
+            ++next_group;
+        }
+        (void)osDelay(period);
+    }
+}
+
 platform_err_t app_start(void)
 {
     const platform_err_t nav_init=nav_service_init();
@@ -69,9 +98,15 @@ platform_err_t app_start(void)
         .stack_size = 3072U,
         .priority = osPriorityNormal
     };
+    const osThreadAttr_t qr_display_attr = {
+        .name = "qr_display",
+        .stack_size = 1536U,
+        .priority = osPriorityLow
+    };
     if (osThreadNew(chassis_task, NULL, &attr) == NULL ||
         osThreadNew(chassis_host_task, NULL, &host_attr) == NULL ||
-        osThreadNew(navigation_task, NULL, &nav_attr) == NULL) {
+        osThreadNew(navigation_task, NULL, &nav_attr) == NULL ||
+        osThreadNew(qr_display_task, NULL, &qr_display_attr) == NULL) {
         return PLATFORM_ERR_NO_MEMORY;
     }
     return PLATFORM_ERR_OK;

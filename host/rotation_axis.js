@@ -35,58 +35,99 @@
 
   const phases = ["等待读取", "已停止 · 可给目标", "转动中", "已到位 · 保持", "等待停止回包", "故障"];
   const motorErrors = ["正常", "过热", "过流", "过压", "编码器故障", "欠压", "绕组过热", "未标定"];
-  let hooks, connected = false, otherMotion = false, capability = null, epoch = 0;
+  const issues = ["", "编码器回包超时或无效", "电机报告故障", "电机回包模式异常", "回转超时，未确认到位"];
+  let hooks, connected = false, otherMotion = false, capability = null, protocolVersion = 0, epoch = 0;
   let polling = false, writing = false, stopping = false, gainEdited = false, identityEdited = false;
   let state = null, message = "";
 
   const current = () => connected && state && performance.now() - state.time < 650 ? state : null;
   const isMoving = () => [2, 4].includes(current()?.phase);
   const degrees = value => (value / 1000).toFixed(3);
+  const modeName = mode => mode === 1 ? "FOC" : mode === 0 ? "停止" : String(mode);
+  const hasTarget = s => [2, 3].includes(s.phase) || (s.commandValid && [4, 5].includes(s.phase));
 
   function decode(values) {
-    const [phase, error, id, direction, kp, kd, valid, counts, angle, speed, age, mode, motorError, target] = values;
-    if (values.length !== 14 || values.some(n => !Number.isSafeInteger(n)) ||
+    const [phase, error, id, direction, kp, kd, valid, counts, angle, speed, age, mode, motorError, target,
+      issue = 0, commandValid = 0, command = 0] = values;
+    if (values.length !== (protocolVersion === 2 ? 14 : 17) || values.some(n => !Number.isSafeInteger(n)) ||
         phase < 0 || phase >= phases.length || error < 0 || error > 10 ||
         id < 0 || id > 14 || ![-1, 0, 1].includes(direction) || (phase !== 0 && direction === 0) ||
         kp < 0 || kp > capability || kd < 0 || kd > capability || ![0, 1].includes(valid) ||
         counts < -2147483648 || counts > 2147483647 || age < 0 || age > 0xffffffff ||
-        mode < 0 || mode > 7 || motorError < 0 || motorError >= motorErrors.length) {
+        mode < 0 || mode > 7 || motorError < 0 || motorError >= motorErrors.length ||
+        issue < 0 || issue > 4 || ![0, 1].includes(commandValid)) {
       throw new Error("R 轴状态回复格式不匹配");
     }
     return {phase, error, id, direction, kp, kd, valid: Boolean(valid), counts, angle, speed,
-      age, mode, motorError, target, time: performance.now()};
+      age, mode, motorError, target, issue, commandValid, command, time: performance.now()};
+  }
+
+  function printFeedback(s) {
+    const feedback = s.valid
+      ? `原始计数=${s.counts} 当前角=${degrees(s.angle)}° 实测速度=${degrees(s.speed)}°/s 回包年龄=${s.age}ms 模式=${modeName(s.mode)} 电机报码=${s.motorError}(${motorErrors[s.motorError]})`
+      : "无有效编码器回包";
+    const fields = [
+      `[M8010 R轴] ${new Date().toISOString()} ID=${s.id} ${phases[s.phase]}`,
+      feedback,
+      hasTarget(s) ? `目标角=${degrees(s.target)}° 下发角=${s.commandValid ? degrees(s.command) + "°" : "—"}` : "",
+      `Kp=${degrees(s.kp)} Kd=${degrees(s.kd)}`,
+      s.error ? `错误码=${s.error} ${issues[s.issue] || describeError({deviceCode: s.error})}` : ""
+    ];
+    const line = fields.filter(Boolean).join(" | ");
+    if (s.phase === 5 || (s.valid && s.motorError)) console.error(line);
+    else if (s.error) console.warn(line);
+    else console.log(line);
   }
 
   function render() {
     const s = current();
     const initialized = Boolean(s?.phase);
-    const ready = !!(s?.valid && !s.motorError && [1, 3].includes(s.phase));
+    const ready = !!(s?.valid && !s.motorError && ((s.phase === 1 && s.mode === 0) || (s.phase === 3 && s.mode === 1)));
     const available = Boolean(connected && capability && !writing && !stopping);
     $("open").disabled = !available || (initialized && ![1, 5].includes(s.phase));
     $("id").disabled = $("direction").disabled = $("open").disabled;
     $("stop").disabled = !connected || !capability || stopping;
-    $("apply").disabled = $("kp").disabled = $("kd").disabled = !available || !ready;
+    const fixed = protocolVersion === 4;
+    $("kp").readOnly = $("kd").readOnly = $("rate").readOnly = fixed;
+    $("apply").hidden = fixed;
+    $("kp").disabled = $("kd").disabled = !fixed && (!available || !ready);
+    $("apply").disabled = fixed || !available || !ready;
     $("go").disabled = !available || !ready || otherMotion || document.hidden;
+    const awaitingFeedback = s?.phase === 1 && !s.valid;
+    const awaitingStopMode = s?.phase === 1 && s.valid && s.mode !== 0;
+    const awaitingArrival = s?.phase === 2 && s.valid && s.commandValid && s.command === s.target;
+    const recoveringFeedback = s?.error === 9 && s.issue === 1 && [2, 3].includes(s.phase);
     $("state").textContent = !connected ? "未连接" : capability === false ? "固件不支持 R 轴诊断" :
+      recoveringFeedback ? "等待回包恢复" : awaitingFeedback ? "等待编码器回包" :
+      awaitingStopMode ? "等待停止模式" :
+      awaitingArrival ? "等待到位" :
       s ? phases[s.phase] : "等待固件状态";
     $("state").dataset.tone = s?.phase === 5 || s?.motorError ? "bad" :
-      s?.phase === 4 ? "warn" : ready ? "good" : "";
+      s?.phase === 4 || awaitingFeedback || awaitingStopMode || recoveringFeedback ? "warn" : ready ? "good" : "";
     $("counts").textContent = s?.valid ? String(s.counts) : "—";
     $("angle").textContent = s?.valid ? degrees(s.angle) : "—";
-    $("target").textContent = s && [2, 3].includes(s.phase) ? degrees(s.target) : "—";
-    $("sample").textContent = s?.valid
-      ? `ID ${s.id} · 反馈 ${s.age} ms 前 · ${degrees(s.speed)} °/s · ${motorErrors[s.motorError]}`
+    const showTarget = s && hasTarget(s);
+    $("target").textContent = showTarget ? degrees(s.target) : "—";
+    const sampleText = s?.valid
+      ? `ID ${s.id} · 回包模式 ${modeName(s.mode)} · ${s.age} ms 前 · ${degrees(s.speed)} °/s · ${motorErrors[s.motorError]}`
       : "等待有效编码器回包";
+    const angleError = s?.valid && (awaitingArrival || s.phase === 3)
+      ? ` · 角度误差 ${degrees(Math.abs(s.target - s.angle))}°` : "";
+    $("sample").textContent = showTarget && s.commandValid
+      ? `${sampleText} · 下发角 ${degrees(s.command)}°${angleError}` : sampleText;
     if (s && initialized && !gainEdited && !writing) {
       $("kp").value = degrees(s.kp);
       $("kd").value = degrees(s.kd);
     }
-    $("message").textContent = [message, s?.error ? describeError({deviceCode: s.error}) : ""]
+    const feedbackError = recoveringFeedback ? "位置指令暂停推进，正在等回包。" :
+      awaitingFeedback && s.error === 2 ? "读取编码器超时，等待新回包。" :
+      s?.error ? issues[s.issue] || describeError({deviceCode: s.error}) : "";
+    $("message").textContent = [message, feedbackError]
       .filter(Boolean).join(" · ");
   }
 
   function describeError(error) {
-    const text = {2: "设备通信或回转超时", 3: "目标角、指令速度或增益参数无效",
+    const text = {2: "设备超时", 3: "目标角、指令速度或增益参数无效",
       7: "R 轴尚未初始化或会话已过期", 9: "轴或底盘正在执行动作",
       10: "R 轴回包、模式或电机状态异常"};
     return text[error.deviceCode] || error.message || deviceError(error.deviceCode);
@@ -101,17 +142,28 @@
       if (capability === null) {
         const info = await hooks.request("RINFO", "RINFO");
         if (token !== epoch) return;
-        if (info.length !== 2 || info[0] !== 2 || !Number.isInteger(info[1]) || info[1] < 1 ||
-            info[1] > 65535) {
+        const [version, kpOrLimit, kd, rate] = info;
+        const validGain = value => Number.isInteger(value) && value >= 0 && value <= 65535;
+        const legacy = info.length === 2 && [2, 3].includes(version) && validGain(kpOrLimit) && kpOrLimit > 0;
+        const fixed = info.length === 4 && version === 4 && validGain(kpOrLimit) && kpOrLimit > 0 && validGain(kd) &&
+          Number.isInteger(rate) && rate > 0 && rate <= 999999999;
+        if (!legacy && !fixed) {
           capability = false;
           throw new Error("固件 R 轴诊断版本不匹配");
         }
-        capability = info[1];
+        protocolVersion = version;
+        capability = fixed ? Math.max(kpOrLimit, kd) : kpOrLimit;
         $("kp").max = $("kd").max = String(capability / 1000);
+        if (fixed) {
+          $("kp").value = degrees(kpOrLimit);
+          $("kd").value = degrees(kd);
+          $("rate").value = String(rate / 1000);
+        }
       }
       const values = await hooks.request("RGET", "RSTATE");
       if (token === epoch) {
         state = decode(values);
+        printFeedback(state);
         if (state.phase && !writing && !identityEdited) {
           $("id").value = String(state.id);
           $("direction").value = String(state.direction);
@@ -122,6 +174,7 @@
         state = null;
         if (capability === null && error.deviceCode === 6) capability = false;
         message = "状态读取失败：" + describeError(error);
+        if (capability !== false) console.warn(`[M8010 R轴] ${new Date().toISOString()} ${message}`);
       }
     } finally {
       if (token === epoch) {
@@ -182,6 +235,7 @@
     "增益已写入固件配置，在 FOC 指令中生效。");
   action("go", () => {
     const value = integer("destination", 1000, "请填写有效目标角，最多三位小数", -999999999, 999999999);
+    if (protocolVersion === 4) return `RMOVE ${value}`;
     const rate = integer("rate", 1000, "请填写大于零的指令速度，最多三位小数", 1, 999999999);
     return `RMOVE ${value} ${rate}`;
   }, "目标已接收。");
@@ -191,6 +245,10 @@
 
   function reset() {
     epoch++;
+    if (protocolVersion === 4) {
+      for (const id of ["kp", "kd", "rate"]) $(id).value = $(id).defaultValue;
+    }
+    protocolVersion = 0;
     capability = null;
     state = null;
     polling = writing = stopping = gainEdited = identityEdited = false;

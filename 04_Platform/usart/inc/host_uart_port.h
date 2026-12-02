@@ -31,6 +31,12 @@ bool host_uart_read(uint8_t *byte);
  */
 bool host_uart_write(const char *data, size_t size);
 
+/** @brief 检查日志发送是否仍占用 UART4，超时只中止发送 */
+bool host_uart_log_busy(void);
+
+/** @brief 启动中断发送，调用方须保持数据有效直至 host_uart_log_busy 返回 false */
+bool host_uart_start_log(const char *data, size_t size);
+
 /**
  * @brief 从全局 HAL 串口回调接收错误事件
  * @param uart 触发错误的串口句柄

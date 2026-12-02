@@ -3,6 +3,7 @@
  * @brief 通过 UART 空闲事件和 DMA 完成事件接收 IMU 字节
  */
 #include "imu_uart_port.h"
+#include "bsp_qr.h"
 #include "host_uart_port.h"
 
 #include <string.h>
@@ -167,6 +168,7 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *uart, uint16_t size)
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *uart)
 {
     host_uart_on_error(uart);
+    bsp_qr_on_error(uart);
     if (uart == imu_uart && started) {
         discard_rx();
         recovery_pending = true;

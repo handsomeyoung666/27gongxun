@@ -1,0 +1,10 @@
+#ifndef BOARD_M8010_CONFIG_H
+#define BOARD_M8010_CONFIG_H
+
+/* R 轴实机调试参数。增益按 1000 倍保存，速度和加速度为输出轴侧。 */
+#define BOARD_M8010_KP_X1000 1000U
+#define BOARD_M8010_KD_X1000 150U
+#define BOARD_M8010_SPEED_DEG_S 360.0f
+#define BOARD_M8010_ACCEL_DEG_S2 360.0f
+
+#endif

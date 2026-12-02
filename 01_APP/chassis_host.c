@@ -10,6 +10,7 @@
 #include <math.h>
 #include "board_chassis_config.h"
 #include "board_host_config.h"
+#include "board_m8010_config.h"
 #include "chassis_service.h"
 #include "navigation_service.h"
 #include "field_map.h"
@@ -97,6 +98,66 @@ static void reply_result(long id, platform_err_t result)
 static long wire_value(float value)
 {
     return lroundf(fminf(999999936.0f, fmaxf(-999999936.0f, value * 1000.0f)));
+}
+
+static void rotation_log_step(bool can_send)
+{
+    static char line[320]; /* UART4 中断发送期间保留此行。 */
+    static bool emitted;
+    static uint32_t last_ms;
+    static m8010_diag_issue_t last_fault;
+    static m8010_diag_state_t pending_fault;
+    static uint32_t pending_fault_ms;
+    static const char *const phases[] = {"off", "ready", "moving", "holding", "stopping", "fault"};
+    static const char *const reasons[] = {"none", "feedback", "motor_fault", "mode_mismatch"};
+
+    const uint32_t now = HAL_GetTick();
+    m8010_diag_state_t s;
+    m8010_diag_get(&s);
+    const bool fault = s.error != PLATFORM_ERR_OK &&
+        (s.phase == M8010_DIAG_OFF || s.phase == M8010_DIAG_STOPPING || s.phase == M8010_DIAG_FAULT);
+    /* Stop 恢复可能早于 UART4 空闲，保留故障时的状态供下一轮输出。 */
+    if (fault && s.issue != last_fault && pending_fault.issue == M8010_DIAG_ISSUE_NONE) {
+        pending_fault = s;
+        pending_fault_ms = now;
+    }
+    last_fault = fault ? s.issue : M8010_DIAG_ISSUE_NONE;
+    const bool pending = pending_fault.issue != M8010_DIAG_ISSUE_NONE;
+    if (!can_send || (!pending && s.phase == M8010_DIAG_OFF && s.error == PLATFORM_ERR_OK) ||
+        (!pending && emitted && now - last_ms < BOARD_HOST_R_LOG_PERIOD_MS)) {
+        return;
+    }
+    if (pending) {
+        s = pending_fault;
+    }
+
+    char feedback[128] = "null";
+    if (s.feedback_valid) {
+        const bsp_m8010_feedback_t *f = &s.feedback;
+        (void)snprintf(feedback, sizeof feedback,
+            "{\"raw\":%ld,\"angle_mdeg\":%ld,\"speed_mdps\":%ld,\"mode\":%u,\"motor_err\":%u,\"age_ms\":%lu}",
+            (long)f->encoder_counts, wire_value(f->angle_deg), wire_value(f->speed_deg_s),
+            (unsigned)f->mode, (unsigned)f->motor_error, (unsigned long)f->age_ms);
+    }
+    char target[12] = "null";
+    char sent[12] = "null";
+    if (s.phase == M8010_DIAG_MOVING || s.phase == M8010_DIAG_HOLDING ||
+        (s.command_valid && (s.phase == M8010_DIAG_STOPPING || s.phase == M8010_DIAG_FAULT))) {
+        (void)snprintf(target, sizeof target, "%ld", wire_value(s.target_deg));
+        if (s.command_valid) {
+            (void)snprintf(sent, sizeof sent, "%ld", wire_value(s.command_deg));
+        }
+    }
+    const int length = snprintf(line, sizeof line,
+        "{\"type\":\"m8010\",\"ms\":%lu,\"id\":%u,\"phase\":\"%s\",\"err\":%d,\"reason\":\"%s\","
+        "\"kp1000\":%u,\"kd1000\":%u,\"target_mdeg\":%s,\"sent_mdeg\":%s,\"feedback\":%s}\r\n",
+        (unsigned long)(pending ? pending_fault_ms : now), (unsigned)s.id, phases[s.phase], (int)s.error, reasons[s.issue],
+        BOARD_M8010_KP_X1000, BOARD_M8010_KD_X1000, target, sent, feedback);
+    if (length > 0 && (size_t)length < sizeof line && host_uart_start_log(line, (size_t)length)) {
+        emitted = true;
+        last_ms = now;
+        pending_fault.issue = M8010_DIAG_ISSUE_NONE;
+    }
 }
 
 static void reply_state(long id)
@@ -409,22 +470,23 @@ static void auxiliary_request(long id,const char *verb,char *input)
 
 static void rotation_request(long id, const char *verb, char *input)
 {
-    const long max_gain = wire_value(BSP_M8010_MAX_GAIN);
     long args[2];
     if (strcmp(verb, "RINFO") == 0 && *input == '\0') {
-        reply(id, "RINFO 2 %ld", max_gain);
+        reply(id, "RINFO 4 %u %u %ld", BOARD_M8010_KP_X1000, BOARD_M8010_KD_X1000,
+              wire_value(BOARD_M8010_SPEED_DEG_S));
         return;
     }
     if (strcmp(verb, "RGET") == 0 && *input == '\0') {
         m8010_diag_state_t s;
         m8010_diag_get(&s);
         const bsp_m8010_feedback_t *f = &s.feedback;
-        reply(id, "RSTATE %u %d %u %d %u %u %u %ld %ld %ld %lu %u %u %ld",
+        reply(id, "RSTATE %u %d %u %d %u %u %u %ld %ld %ld %lu %u %u %ld %u %u %ld",
               (unsigned)s.phase, (int)s.error, (unsigned)s.id, (int)s.direction,
-              (unsigned)s.kp_x1000, (unsigned)s.kd_x1000, (unsigned)s.feedback_valid,
+              BOARD_M8010_KP_X1000, BOARD_M8010_KD_X1000, (unsigned)s.feedback_valid,
               (long)f->encoder_counts, wire_value(f->angle_deg), wire_value(f->speed_deg_s),
               (unsigned long)(s.feedback_valid ? f->age_ms : UINT32_MAX),
-              (unsigned)f->mode, (unsigned)f->motor_error, wire_value(s.target_deg));
+              (unsigned)f->mode, (unsigned)f->motor_error, wire_value(s.target_deg), (unsigned)s.issue,
+              (unsigned)s.command_valid, wire_value(s.command_deg));
         return;
     }
     if (strcmp(verb, "RSTOP") == 0 && *input == '\0') {
@@ -441,17 +503,8 @@ static void rotation_request(long id, const char *verb, char *input)
         reply_result(id, m8010_diag_open((uint8_t)args[0], (int8_t)args[1]));
         return;
     }
-    if (strcmp(verb, "RGAIN") == 0) {
-        if (!nav_args(input, args, 2U) || args[0] < 1L || args[0] > max_gain ||
-            args[1] < 0L || args[1] > max_gain) {
-            reply_result(id, PLATFORM_ERR_PARAM);
-            return;
-        }
-        reply_result(id, m8010_diag_gains((uint16_t)args[0], (uint16_t)args[1]));
-        return;
-    }
     if (strcmp(verb, "RMOVE") == 0) {
-        if (!nav_args(input, args, 2U)) {
+        if (!nav_args(input, args, 1U)) {
             reply_result(id, PLATFORM_ERR_PARAM);
             return;
         }
@@ -463,7 +516,7 @@ static void rotation_request(long id, const char *verb, char *input)
                    nav_service_is_busy() || aux_motor_is_moving()) {
             reply_result(id, PLATFORM_ERR_BUSY);
         } else {
-            reply_result(id, m8010_diag_move(args[0] / 1000.0f, args[1] / 1000.0f));
+            reply_result(id, m8010_diag_move(args[0] / 1000.0f));
         }
         return;
     }
@@ -611,11 +664,20 @@ void chassis_host_task(void *argument)
             collecting = false;
             (void)host_uart_restart();
         }
-        uint8_t byte;
-        for (unsigned count = 0U; count < HOST_RX_BUDGET && host_uart_read(&byte); ++count) {
-            receive_byte(byte);
+        const bool log_busy = host_uart_log_busy();
+        unsigned count = 0U;
+        if (!log_busy) {
+            uint8_t byte;
+            for (; count < HOST_RX_BUDGET && host_uart_read(&byte); ++count) {
+                receive_byte(byte);
+            }
         }
         m8010_diag_step();
+        /* 同一根 TX 线上完整发送每一行，日志期间继续轮询 UART5。 */
+        const bool can_log = !log_busy && count < HOST_RX_BUDGET &&
+            (!heartbeat_seen || HAL_GetTick() - heartbeat_ms <
+             BOARD_HOST_WATCHDOG_MS - BOARD_HOST_LOG_TX_TIMEOUT_MS - BOARD_HOST_PERIOD_MS);
+        rotation_log_step(can_log);
         (void)osDelay(period);
     }
 }

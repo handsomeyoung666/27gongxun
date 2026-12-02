@@ -149,8 +149,8 @@ function render() {
 function renderLog(live) {
   const count = motorLog.records.length;
   el("export-log").disabled = !count;
-  el("log-state").textContent = live ? "已记录 " + count + " 条操作和故障事件" :
-    count ? "串口已断开，可导出已保留的 " + count + " 条记录" : "连接后记录操作和故障事件。";
+  el("log-state").textContent = live ? "已记录 " + count + " 条操作、反馈和故障" :
+    count ? "串口已断开，可导出已保留的 " + count + " 条记录" : "连接后记录操作、反馈和故障。";
 }
 
 const link = new SerialLink(onMessage, reason => {
@@ -176,6 +176,8 @@ const link = new SerialLink(onMessage, reason => {
     link.closing?.finally(render);
     render();
   }, 0);
+}, line => {
+  if (handshake && motorLog.rotation(line)) renderLog(true);
 });
 
 function parseState(values) {
