@@ -6,6 +6,7 @@
 
 #include "board_host_config.h"
 #include "bsp_qr.h"
+#include "sts3032_uart_port.h"
 #include "usart.h"
 
 #define HOST_RX_CAPACITY 512U
@@ -74,6 +75,11 @@ bool host_uart_start_log(const char *data, size_t size)
     return true;
 }
 
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *uart)
+{
+    sts3032_uart_tx_complete(uart);
+}
+
 /**
  * @brief 缓存收到的字节并继续接收
  * @param uart 触发接收完成的串口句柄
@@ -81,6 +87,7 @@ bool host_uart_start_log(const char *data, size_t size)
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *uart)
 {
     if (uart != port) {
+        sts3032_uart_rx_complete(uart);
         bsp_qr_on_rx_complete(uart);
         return;
     }

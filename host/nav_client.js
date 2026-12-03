@@ -152,6 +152,7 @@
         if(state===5){status('MCU已取消跑图。');return;}
         if(state===6){status('MCU已中止跑图，错误 '+error+'。');return;}
         if(state===1)status('规划通过，正在等待底盘使能…');
+        else if(state===7)status('已到工位 · 第 '+(stage+1)+' / '+total+' 段 · 等待机械臂动作');
         else if(state===2||state===3)status('跑图中 · 第 '+(stage+1)+' / '+total+' 段 · 动作 '+(action+1));
         else throw new Error('未知的 MCU 执行状态');
         await delay(200);check(token);

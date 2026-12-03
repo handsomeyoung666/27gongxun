@@ -3,7 +3,9 @@
  * @brief 障碍场景接收校验 后台分段航向规划和动作预览
  */
 #include "navigation_service.h"
+#include "arm_service.h"
 #include "field_map.h"
+#include "board_arm_config.h"
 #include "chassis_service.h"
 #include "board_chassis_config.h"
 #include "cmsis_os2.h"
@@ -34,8 +36,15 @@ static uint32_t run_step_ms, run_sequence;
 static uint8_t run_consumed;
 enum { RUN_ARM_TIMEOUT_MS=10000U, RUN_ACCEPT_TIMEOUT_MS=1000U };
 
+/** @brief 到达配置工位后启动对应的机械臂动作 */
+static const struct {
+    int node;
+    arm_action_t action;
+} arm_stations[] = ARM_STATIONS;
+
 static bool run_active(void) {
-    return run.state==NAV_RUN_ARMING || run.state==NAV_RUN_DISPATCH || run.state==NAV_RUN_WAIT;
+    return run.state==NAV_RUN_ARMING || run.state==NAV_RUN_DISPATCH ||
+           run.state==NAV_RUN_WAIT || run.state==NAV_RUN_WAIT_ARM;
 }
 
 /** @brief 获取导航服务互斥锁 */
@@ -341,7 +350,7 @@ platform_err_t nav_service_start_run(uint32_t id, uint32_t now) {
         unlock();
         return accepted?PLATFORM_ERR_OK:PLATFORM_ERR_FAIL;
     }
-    if (run_active()) { unlock();return PLATFORM_ERR_BUSY; }
+    if (run_active() || arm_service_is_busy()) { unlock();return PLATFORM_ERR_BUSY; }
     if (!status.results_valid || status.state!=NAV_DONE || status.scene_id!=id) {
         unlock();
         return PLATFORM_ERR_PARAM;
@@ -375,9 +384,44 @@ platform_err_t nav_service_get_run(uint32_t id, nav_run_status_t *out) {
 }
 
 static void finish_run(nav_run_state_t state, platform_err_t error) {
-    if (state!=NAV_RUN_DONE) (void)chassis_stop();
+    if (state!=NAV_RUN_DONE) {
+        if (run.state==NAV_RUN_WAIT_ARM) arm_service_stop();
+        (void)chassis_stop();
+    }
     run.state=state;
     run.error=error;
+}
+
+static void advance_run_stage(void)
+{
+    ++run.stage;
+    run.action = 0U;
+    if (run.stage == run.total) finish_run(NAV_RUN_DONE, PLATFORM_ERR_OK);
+    else run.state = NAV_RUN_DISPATCH;
+}
+
+/** @brief 当前段完成后按工位表决定是否等候机械臂 */
+static void arrive_at_station(void)
+{
+    const int node = published_stages[run.stage].to;
+    for (unsigned i = 0; i < sizeof(arm_stations) / sizeof(arm_stations[0]); ++i) {
+        if (arm_stations[i].node != node || arm_stations[i].action == ARM_ACTION_NONE) continue;
+        const platform_err_t result = arm_service_start(arm_stations[i].action);
+        if (result == PLATFORM_ERR_OK) run.state = NAV_RUN_WAIT_ARM;
+        else finish_run(NAV_RUN_ERROR, result);
+        return;
+    }
+    advance_run_stage();
+}
+
+static void wait_for_arm(void)
+{
+    arm_status_t arm;
+    const platform_err_t result = arm_service_get_state(&arm);
+    if (result != PLATFORM_ERR_OK) finish_run(NAV_RUN_ERROR, result);
+    else if (arm.error != PLATFORM_ERR_OK) finish_run(NAV_RUN_ERROR, arm.error);
+    else if (arm.phase == ARM_DONE) advance_run_stage();
+    else if (arm.phase != ARM_RUNNING) finish_run(NAV_RUN_ERROR, PLATFORM_ERR_FAIL);
 }
 
 static void dispatch_run_action(const chassis_status_t *chassis, uint32_t now) {
@@ -391,8 +435,7 @@ static void dispatch_run_action(const chassis_status_t *chassis, uint32_t now) {
     }
     const nav_action_t *move=&page[0];
     if (move->type==NAV_ACTION_ARRIVE) {
-        if (++run.stage==run.total) finish_run(NAV_RUN_DONE,PLATFORM_ERR_OK);
-        run.action=0U;
+        arrive_at_station();
         return;
     }
     if (move->type!=NAV_ACTION_MOVE) {
@@ -433,7 +476,9 @@ static void process_run(uint32_t now) {
         finish_run(NAV_RUN_ERROR,PLATFORM_ERR_FAIL);
         return;
     }
-    if (run.state==NAV_RUN_DISPATCH) {
+    if (run.state==NAV_RUN_WAIT_ARM) {
+        wait_for_arm();
+    } else if (run.state==NAV_RUN_DISPATCH) {
         dispatch_run_action(&chassis,now);
     } else if (chassis.action_sequence!=run_sequence && chassis.action==CHASSIS_ACTION_DONE) {
         run.action+=run_consumed;

@@ -4,8 +4,10 @@
  */
 #include "app_main.h"
 
+#include "arm_service.h"
 #include "board_chassis_config.h"
 #include "bsp_qr.h"
+#include "bsp_sts3032.h"
 #include "bsp_tjc.h"
 #include "chassis_host.h"
 #include "chassis_service.h"
@@ -54,6 +56,20 @@ static void navigation_task(void *argument)
     }
 }
 
+/**
+ * @brief 每 10 毫秒推进机械臂动作组 夹爪串口等待由本任务承担
+ * @param argument CMSIS RTOS2 任务参数 当前未使用
+ */
+static void arm_task(void *argument)
+{
+    (void)argument;
+    const uint32_t period = (osKernelGetTickFreq() * 10U + 999U) / 1000U;
+    for (;;) {
+        arm_service_process();
+        (void)osDelay(period);
+    }
+}
+
 static void qr_display_task(void *argument)
 {
     (void)argument;
@@ -87,6 +103,11 @@ platform_err_t app_start(void)
     if (nav_init != PLATFORM_ERR_OK) return nav_init;
     const platform_err_t aux_init=aux_motor_init();
     if(aux_init!=PLATFORM_ERR_OK)return aux_init;
+    const platform_err_t sts_init = bsp_sts3032_init();
+    if (sts_init != PLATFORM_ERR_OK) return sts_init;
+    const platform_err_t arm_init = arm_service_init();
+    if (arm_init != PLATFORM_ERR_OK) return arm_init;
+    const osThreadAttr_t arm_attr = {.name = "arm", .stack_size = 3072U, .priority = osPriorityBelowNormal};
     const osThreadAttr_t nav_attr={.name="navigation",.stack_size=4096U,.priority=osPriorityBelowNormal};
     const osThreadAttr_t attr = {
         .name = "chassis",
@@ -106,6 +127,7 @@ platform_err_t app_start(void)
     if (osThreadNew(chassis_task, NULL, &attr) == NULL ||
         osThreadNew(chassis_host_task, NULL, &host_attr) == NULL ||
         osThreadNew(navigation_task, NULL, &nav_attr) == NULL ||
+        osThreadNew(arm_task, NULL, &arm_attr) == NULL ||
         osThreadNew(qr_display_task, NULL, &qr_display_attr) == NULL) {
         return PLATFORM_ERR_NO_MEMORY;
     }

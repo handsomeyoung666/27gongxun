@@ -48,7 +48,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     01_APP/chassis_host.c
     01_APP/m8010_diag.c
     02_Service/chassis/chassis_service.c
-    02_Service/aux_motor/aux_motor_service.c
+    02_Service/arm/aux_motor_service.c
+    02_Service/arm/arm_service.c
     02_Service/chassis/mecanum.c
     02_Service/navigation/field_map.c
     02_Service/navigation/planner.c
@@ -62,22 +63,26 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     03_BSP/bsp_m8010/src/bsp_m8010.c
     03_BSP/bsp_qr/src/bsp_qr.c
     03_BSP/bsp_tjc/src/bsp_tjc.c
+    03_BSP/bsp_sts3032/src/bsp_sts3032.c
+    03_BSP/bsp_sts3032/src/sts3032_protocol.c
     04_Platform/can/src/can_port.c
     04_Platform/usart/src/imu_uart_port.c
     04_Platform/usart/src/host_uart_port.c
+    04_Platform/usart/src/sts3032_uart_port.c
 )
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     01_APP
     02_Service/chassis
-    02_Service/aux_motor
+    02_Service/arm
     02_Service/navigation
     03_BSP/bsp_zdt/inc
     03_BSP/bsp_imu/inc
     03_BSP/bsp_m8010/inc
     03_BSP/bsp_qr/inc
     03_BSP/bsp_tjc/inc
+    03_BSP/bsp_sts3032/inc
     04_Platform/can/inc
     04_Platform/usart/inc
     04_Platform/common

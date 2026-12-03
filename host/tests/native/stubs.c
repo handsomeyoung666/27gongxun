@@ -37,10 +37,11 @@ void test_drive_finish(void) {
     drive_action=CHASSIS_ACTION_DONE;
     test_drive_queued=false;
 }
-static int locked;
-osMutexId_t osMutexNew(const osMutexAttr_t *attr){(void)attr;return &locked;}
-int osMutexAcquire(osMutexId_t id,uint32_t ticks){(void)id;(void)ticks;assert(!locked);locked=1;return osOK;}
-int osMutexRelease(osMutexId_t id){(void)id;assert(locked);locked=0;return osOK;}
+static int locks[8];
+static unsigned mutex_count;
+osMutexId_t osMutexNew(const osMutexAttr_t *attr){(void)attr;assert(mutex_count<8U);return &locks[mutex_count++];}
+int osMutexAcquire(osMutexId_t id,uint32_t ticks){(void)ticks;int *locked=id;assert(!*locked);*locked=1;return osOK;}
+int osMutexRelease(osMutexId_t id){int *locked=id;assert(*locked);*locked=0;return osOK;}
 uint32_t osKernelGetTickFreq(void){return 1000;}
 void osDelay(uint32_t ticks){test_now+=ticks;}
 uint32_t HAL_GetTick(void){return test_now;}
@@ -89,6 +90,9 @@ platform_err_t chassis_follow_segment(float x,float y,float travel_yaw,bool turn
 
 /* Auxiliary test hardware; every API asserts slots 4/5, never chassis slots. */
 bsp_zdt_state_t test_aux[2];unsigned test_aux_flags_queries[2],test_aux_sends[2];int test_aux_last_op[2];bool test_aux_no_flags,test_aux_no_position;
+int32_t test_aux_last_pulse[2];
+uint16_t test_aux_last_rpm_x10[2];
+uint8_t test_aux_last_accel[2];
 unsigned test_aux_fail_stop[2],test_aux_fail_disable[2];
 static int axis(uint32_t slot){assert(slot==4||slot==5);return (int)slot-4;}
 platform_err_t bsp_zdt_get_state(uint32_t slot,bsp_zdt_state_t *out){*out=test_aux[axis(slot)];return PLATFORM_ERR_OK;}
@@ -96,6 +100,16 @@ platform_err_t bsp_zdt_enable(uint32_t slot){int i=axis(slot);test_aux_sends[i]+
 platform_err_t bsp_zdt_disable(uint32_t slot){int i=axis(slot);test_aux_sends[i]++;test_aux_last_op[i]=2;if(test_aux_fail_disable[i]){test_aux_fail_disable[i]--;return PLATFORM_ERR_BUSY;}test_aux[i].flags&=~ZDT_FLAG_ENABLE;return PLATFORM_ERR_OK;}
 platform_err_t bsp_zdt_stop(uint32_t slot){int i=axis(slot);test_aux_sends[i]++;test_aux_last_op[i]=3;if(test_aux_fail_stop[i]){test_aux_fail_stop[i]--;return PLATFORM_ERR_BUSY;}return PLATFORM_ERR_OK;}
 platform_err_t bsp_zdt_set_speed_x10(uint32_t slot,int16_t speed,uint8_t accel){(void)accel;assert(speed>=-3000&&speed<=3000);int i=axis(slot);test_aux_sends[i]++;test_aux_last_op[i]=4;return PLATFORM_ERR_OK;}
-platform_err_t bsp_zdt_run_position(uint32_t slot,zdt_pos_mode_t mode,int32_t pulse,uint16_t rpm,uint8_t accel){(void)pulse;(void)accel;assert(mode<=2&&rpm>0&&rpm<=3000);int i=axis(slot);test_aux_sends[i]++;test_aux_last_op[i]=5;return PLATFORM_ERR_OK;}
+platform_err_t bsp_zdt_run_position(uint32_t slot,zdt_pos_mode_t mode,int32_t pulse,uint16_t rpm,uint8_t accel)
+{
+    assert(mode<=2&&rpm>0&&rpm<=3000);
+    const int i=axis(slot);
+    test_aux_sends[i]++;
+    test_aux_last_op[i]=5;
+    test_aux_last_pulse[i]=pulse;
+    test_aux_last_rpm_x10[i]=rpm;
+    test_aux_last_accel[i]=accel;
+    return PLATFORM_ERR_OK;
+}
 platform_err_t bsp_zdt_request_position(uint32_t slot){int i=axis(slot);if(!test_aux_no_position){test_aux[i].position_valid=true;test_aux[i].position_ms=test_now;test_aux[i].position_sequence++;}return PLATFORM_ERR_OK;}
 platform_err_t bsp_zdt_request_flags(uint32_t slot){int i=axis(slot);test_aux_flags_queries[i]++;if(!test_aux_no_flags){test_aux[i].flags_valid=true;test_aux[i].flags_ms=test_now;test_aux[i].flags_sequence++;}return PLATFORM_ERR_OK;}

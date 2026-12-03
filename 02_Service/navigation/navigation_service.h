@@ -55,7 +55,7 @@ typedef struct { int from, to; nav_heading_plan_t plan; } nav_stage_result_t;
 typedef enum { NAV_ACTION_MOVE=1, NAV_ACTION_TURN=2, NAV_ACTION_ARRIVE=3 } nav_action_type_t;
 typedef enum {
     NAV_RUN_IDLE, NAV_RUN_ARMING, NAV_RUN_DISPATCH, NAV_RUN_WAIT,
-    NAV_RUN_DONE, NAV_RUN_CANCELLED, NAV_RUN_ERROR
+    NAV_RUN_DONE, NAV_RUN_CANCELLED, NAV_RUN_ERROR, NAV_RUN_WAIT_ARM
 } nav_run_state_t;
 
 typedef struct {

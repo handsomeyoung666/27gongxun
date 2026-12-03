@@ -6,18 +6,27 @@ $build=if($BuildDirectory){[IO.Path]::GetFullPath($BuildDirectory)}else{Join-Pat
 New-Item -ItemType Directory -Path $build -Force | Out-Null
 $nav=Join-Path $fw '02_Service\navigation'
 $argsCommon=@('-std=c11','-Wall','-Wextra','-Werror','-O2','-static','-ffunction-sections','-fdata-sections',
- '-I',$native,'-I',$nav,'-I',(Join-Path $fw '02_Service/aux_motor'),'-I',(Join-Path $fw '03_BSP/bsp_zdt/inc'),'-I',(Join-Path $fw '04_Platform/can/inc'),'-I',(Join-Path $fw '02_Service\chassis'),'-I',(Join-Path $fw '04_Platform\common'),
+ '-I',$native,'-I',$nav,'-I',(Join-Path $fw '02_Service/arm'),'-I',(Join-Path $fw '03_BSP/bsp_zdt/inc'),'-I',(Join-Path $fw '04_Platform/can/inc'),'-I',(Join-Path $fw '02_Service\chassis'),'-I',(Join-Path $fw '04_Platform\common'),
  '-I',(Join-Path $fw '05_Config'),'-I',(Join-Path $fw '01_APP'),
- (Join-Path $fw '02_Service/aux_motor/aux_motor_service.c'),(Join-Path $nav 'field_map.c'),(Join-Path $nav 'planner.c'),(Join-Path $nav 'navigation_service.c'),(Join-Path $native 'stubs.c'))
-& $Gcc @argsCommon (Join-Path $native 'service_test.c') '-Wl,--wrap=nav_plan_next_turn' -lm -o (Join-Path $build 'service_test.exe')
+ (Join-Path $fw '02_Service/arm/aux_motor_service.c'),(Join-Path $nav 'field_map.c'),(Join-Path $nav 'planner.c'),(Join-Path $nav 'navigation_service.c'),(Join-Path $native 'stubs.c'))
+$armArgs=@('-I',(Join-Path $fw '03_BSP/bsp_m8010/inc'),'-I',(Join-Path $fw '03_BSP/bsp_sts3032/inc'),
+ (Join-Path $fw '02_Service/arm/arm_service.c'),(Join-Path $fw '03_BSP/bsp_m8010/src/bsp_m8010.c'),
+ (Join-Path $fw '01_APP/m8010_diag.c'),(Join-Path $native 'm8010_hal.c'),(Join-Path $native 'sts3032_stub.c'))
+& $Gcc @argsCommon @armArgs (Join-Path $native 'service_test.c') '-Wl,--wrap=nav_plan_next_turn' -lm -o (Join-Path $build 'service_test.exe')
 if($LASTEXITCODE -ne 0){throw 'Service test build failed'}
 & (Join-Path $build 'service_test.exe')
 if($LASTEXITCODE -ne 0){throw 'Service tests failed'}
-& $Gcc @argsCommon '-I' (Join-Path $fw '03_BSP/bsp_m8010/inc') `
- (Join-Path $fw '03_BSP/bsp_m8010/src/bsp_m8010.c') (Join-Path $fw '01_APP/m8010_diag.c') `
- (Join-Path $native 'm8010_hal.c') (Join-Path $native 'protocol_runner.c') '-Wl,--gc-sections' -lm -o (Join-Path $build 'protocol_runner.exe')
+& $Gcc @argsCommon @armArgs (Join-Path $native 'protocol_runner.c') '-Wl,--gc-sections' -lm -o (Join-Path $build 'protocol_runner.exe')
 if($LASTEXITCODE -ne 0){throw 'Protocol runner build failed'}
-& $Gcc @argsCommon (Join-Path $native 'aux_test.c') -lm -o (Join-Path $build 'aux_test.exe')
+& $Gcc @argsCommon @armArgs (Join-Path $native 'arm_test.c') '-Wl,--gc-sections' -lm -o (Join-Path $build 'arm_test.exe')
+if($LASTEXITCODE -ne 0){throw 'Arm test build failed'}
+& (Join-Path $build 'arm_test.exe')
+if($LASTEXITCODE -ne 0){throw 'Arm tests failed'}
+& $Gcc @argsCommon @armArgs '-include' (Join-Path $native 'arm_station_fixture.h') (Join-Path $native 'arm_station_test.c') -lm -o (Join-Path $build 'arm_station_test.exe')
+if($LASTEXITCODE -ne 0){throw 'Arm station test build failed'}
+& (Join-Path $build 'arm_station_test.exe')
+if($LASTEXITCODE -ne 0){throw 'Arm station test failed'}
+& $Gcc @argsCommon @armArgs (Join-Path $native 'aux_test.c') -lm -o (Join-Path $build 'aux_test.exe')
 if($LASTEXITCODE -ne 0){throw 'Auxiliary test build failed'}
 & (Join-Path $build 'aux_test.exe')
 if($LASTEXITCODE -ne 0){throw 'Auxiliary test failed'}

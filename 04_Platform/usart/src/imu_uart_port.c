@@ -5,6 +5,7 @@
 #include "imu_uart_port.h"
 #include "bsp_qr.h"
 #include "host_uart_port.h"
+#include "sts3032_uart_port.h"
 
 #include <string.h>
 #include "usart.h"
@@ -167,6 +168,7 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *uart, uint16_t size)
  */
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *uart)
 {
+    sts3032_uart_error_callback(uart);
     host_uart_on_error(uart);
     bsp_qr_on_error(uart);
     if (uart == imu_uart && started) {
