@@ -6,10 +6,10 @@
 #define BOARD_IMU_CONFIG_H
 
 /** @brief IMU 串口 HAL 句柄  */
-#define BOARD_IMU_UART_HANDLE huart2
+#define BOARD_IMU_UART_HANDLE huart3
 
 /** @brief Debug 固件启动独立 IMU 测试 设为 0 恢复完整应用 */
-#define BOARD_IMU_DEBUG_LOG 1
+#define BOARD_IMU_DEBUG_LOG 0
 
 /** @brief 主控 U9 调试接头的串口 TX 为 PC10 */
 #define BOARD_IMU_DEBUG_UART_HANDLE huart4

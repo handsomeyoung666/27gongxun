@@ -68,7 +68,7 @@
 #define CFG_ZDT_SLOT4_ADDR            0x05U
 
 /** @brief 机械臂 X 轴逻辑正向对应的协议方向 初值沿用工程一 */
-#define CFG_ZDT_SLOT4_DIR             ZDT_DIR_CW
+#define CFG_ZDT_SLOT4_DIR             ZDT_DIR_CCW
 
 /** @brief 机械臂 Z 轴对应的逻辑槽位 */
 #define CFG_ZDT_Z_SLOT                5U

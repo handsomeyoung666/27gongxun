@@ -12,7 +12,8 @@
 typedef enum {
     WT_IMU_NO_SAMPLE = 0,
     WT_IMU_YAW,
-    WT_IMU_GYRO_Z
+    WT_IMU_GYRO_Z,
+    WT_IMU_REGISTER_REPLY
 } wt_imu_sample_kind_t;
 
 typedef struct {
@@ -25,7 +26,7 @@ typedef struct {
  * @param parser 解析状态 使用前清零
  * @param byte 串口收到的下一个字节
  * @param value 航向角单位为度 角速度单位为度每秒
- * @return 样本类型 无样本时保留原输出
+ * @return 样本类型 寄存器应答保留在 parser->frame 中
  */
 wt_imu_sample_kind_t wt_imu_push_byte(wt_imu_parser_t *parser, uint8_t byte, float *value);
 

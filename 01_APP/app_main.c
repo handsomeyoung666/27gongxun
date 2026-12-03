@@ -8,11 +8,13 @@
 
 #if defined(DEBUG) && BOARD_IMU_DEBUG_LOG
 
+#include "host_uart_port.h"
 #include "usart.h"
 #include "wt_imu_adaption.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 
 #define IMU_DEBUG_POLL_MS 5U
 #define IMU_DEBUG_LOG_MS 100U
@@ -44,6 +46,29 @@ static void format_imu_value(char *text, size_t size, float value, bool valid)
                    magnitude / 1000L, magnitude % 1000L);
 }
 
+/** @brief 从 U9 串口接收带行尾的 CAL 命令 */
+static bool read_calibration_command(void)
+{
+    static char command[3];
+    static unsigned length;
+    if (host_uart_faulted()) {
+        length = 0U;
+        (void)host_uart_restart();
+    }
+    uint8_t byte;
+    for (unsigned i = 0U; i < 32U && host_uart_read(&byte); ++i) {
+        if (byte == '\r' || byte == '\n') {
+            const bool matched = length == sizeof(command) && memcmp(command, "CAL", sizeof(command)) == 0;
+            length = 0U;
+            if (matched) return true;
+        } else if (length <= sizeof(command)) {
+            if (length < sizeof(command)) command[length] = (char)byte;
+            ++length;
+        }
+    }
+    return false;
+}
+
 /** @brief 独立运行 IMU 接收和串口日志 */
 static void imu_debug_task(void *argument)
 {
@@ -51,12 +76,31 @@ static void imu_debug_task(void *argument)
     const uint32_t period = (osKernelGetTickFreq() * IMU_DEBUG_POLL_MS + 999U) / 1000U;
     uint32_t last_log_ms = HAL_GetTick();
     bool started = false;
-    DEBUG_OUT("[IMU] serial test started\r\n");
+    bool calibrating = false;
+    DEBUG_OUT("[IMU] serial test started. Keep still and send CAL + Enter to calibrate.\r\n");
     for (;;) {
         if (!started) started = bsp_imu_init() == PLATFORM_ERR_OK;
         bsp_imu_state_t imu = {0};
         if (started && bsp_imu_poll() == PLATFORM_ERR_OK) {
             (void)bsp_imu_get_state(&imu);
+        }
+        if (read_calibration_command()) {
+            const platform_err_t result = bsp_imu_start_yaw_calibration();
+            if (result == PLATFORM_ERR_OK) {
+                calibrating = true;
+                DEBUG_OUT("[IMU] CAL started, keep still for about 21 s.\r\n");
+            } else {
+                DEBUG_OUT("[IMU] CAL unavailable (error=%d).\r\n", (int)result);
+            }
+        }
+        if (calibrating) {
+            const platform_err_t result = bsp_imu_yaw_calibration_result();
+            if (result == PLATFORM_ERR_OK) {
+                DEBUG_OUT("[IMU] CAL OK: register 0x48 = 0x0000.\r\n");
+            } else if (result != PLATFORM_ERR_BUSY) {
+                DEBUG_OUT("[IMU] CAL not confirmed (error=%d).\r\n", (int)result);
+            }
+            calibrating = result == PLATFORM_ERR_BUSY;
         }
         const uint32_t now = HAL_GetTick();
         if (now - last_log_ms >= IMU_DEBUG_LOG_MS) {
@@ -181,12 +225,12 @@ platform_err_t app_start(void)
     const platform_err_t arm_init = arm_service_init();
     if (arm_init != PLATFORM_ERR_OK) return arm_init;
     const osThreadAttr_t arm_attr = {.name = "arm", .stack_size = 3072U, .priority = osPriorityBelowNormal};
-    const osThreadAttr_t nav_attr={.name="navigation",.stack_size=4096U,.priority=osPriorityBelowNormal};
     const osThreadAttr_t attr = {
         .name = "chassis",
         .stack_size = 3072U,
         .priority = osPriorityAboveNormal
     };
+    const osThreadAttr_t nav_attr={.name="navigation",.stack_size=4096U,.priority=osPriorityBelowNormal};
     const osThreadAttr_t host_attr = {
         .name = "chassis_host",
         .stack_size = 3072U,

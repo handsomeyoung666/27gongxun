@@ -11,14 +11,14 @@
 
 /** @brief X/Z 反馈编码器每圈计数及驱动每圈控制脉冲数 */
 #define ARM_XZ_RAW_PER_REV 65536LL
-#define ARM_X_PULSES_PER_REV 0U /* 填入 27 的驱动细分设置后开放 X 轴动作 */
-#define ARM_Z_PULSES_PER_REV 0U /* 填入 27 的驱动细分设置后开放 Z 轴动作 */
+#define ARM_X_PULSES_PER_REV 3200U /* 1.8 度步距角 16 细分 */
+#define ARM_Z_PULSES_PER_REV 3200U /* 1.8 度步距角 16 细分 */
 
 /** @brief X/Z 动作未指定转速或加速度时使用驱动允许的上限 */
 #define ARM_XZ_DEFAULT_SPEED_X10 ZDT_RPM_X10_MAX
 #define ARM_XZ_DEFAULT_ACCEL ZDT_ACCEL_MAX
 
-/** @brief X/Z 目标位置容差 单位为反馈计数 */
+/** @brief X/Z 到位反馈容差 单位为编码器计数 */
 #define ARM_X_TOL_RAW 64
 #define ARM_Z_TOL_RAW 96
 
@@ -29,7 +29,7 @@
 #define ARM_GRIP_SPEED 0U
 #define ARM_GRIP_TOL_POSITION 10U
 
-/* 标定后在这里填固定动作表 每项使用 arm_step_t。 */
+/* 标定后在这里填固定动作表 X/Z 目标写相对上电零点的控制脉冲。 */
 #ifndef ARM_PICK_STEPS
 #define ARM_PICK_STEPS {{.kind = ARM_STEP_NONE}}
 #endif

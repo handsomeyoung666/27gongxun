@@ -45,3 +45,8 @@ foreach($scenario in @('planned-heading','line-stop','large-count','tx','query',
 if($LASTEXITCODE -ne 0){throw 'CAN RX test build failed'}
 & (Join-Path $build 'can_rx_test.exe')
 if($LASTEXITCODE -ne 0){throw 'CAN RX tests failed'}
+$imu=Join-Path $fw '03_BSP/bsp_imu'
+& $Gcc '-std=c11' '-Wall' '-Wextra' '-Werror' '-O2' '-static' '-I' (Join-Path $imu 'inc') '-I' (Join-Path $fw '04_Platform/usart/inc') '-I' (Join-Path $fw '04_Platform/common') '-I' (Join-Path $fw '05_Config') (Join-Path $imu 'src/wt_imu.c') (Join-Path $imu 'src/wt_imu_adaption.c') (Join-Path $native 'imu_cal_test.c') -o (Join-Path $build 'imu_cal_test.exe')
+if($LASTEXITCODE -ne 0){throw 'IMU calibration test build failed'}
+& (Join-Path $build 'imu_cal_test.exe')
+if($LASTEXITCODE -ne 0){throw 'IMU calibration tests failed'}

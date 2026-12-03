@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief 底盘使用的 WT 系列 IMU 只读接口
+ * @brief WT 系列 IMU 反馈接口和调试校准
  * @note 先初始化 CubeMX 串口和 DMA 再由同一个任务调用本模块
  */
 #ifndef WT_IMU_ADAPTION_H
@@ -39,5 +39,15 @@ platform_err_t bsp_imu_poll(void);
  * @return 接口调用结果
  */
 platform_err_t bsp_imu_get_state(bsp_imu_state_t *out);
+
+/**
+ * @brief 在静止时请求一次 0x48 航向零偏校准
+ * @note 由调试任务调用 后续通过 bsp_imu_poll 发送指令及处理回包
+ * @return 请求是否受理
+ */
+platform_err_t bsp_imu_start_yaw_calibration(void);
+
+/** @brief 查询本次校准结果 正在校准时返回 BUSY 回读为零时返回 OK */
+platform_err_t bsp_imu_yaw_calibration_result(void);
 
 #endif

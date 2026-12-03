@@ -32,7 +32,7 @@ typedef enum {
 typedef struct {
     arm_step_kind_t kind;
     union {
-        int32_t position_raw; /* X/Z 相对上电零点的目标 单位为编码器反馈计数 */
+        int32_t position_pulse; /* X/Z 相对上电零点的目标 单位为控制脉冲 */
         float angle_deg;      /* R 轴相对参考零点的目标 单位度 */
         uint32_t wait_ms;     /* 等待时间 单位毫秒 */
     } target;

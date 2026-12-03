@@ -10,6 +10,7 @@
 
 /* 每次轮询最多处理四块 避免连续串口流拖长底盘周期 */
 #define IMU_POLL_CHUNK_LIMIT 4U
+#define IMU_CAL_REPLY_TIMEOUT_MS 1000U
 
 static bool initialized;
 static wt_imu_parser_t parser;
@@ -27,6 +28,21 @@ static const uint8_t startup_commands[][5] = {
 };
 static uint32_t startup_command_ms;
 static size_t startup_command_index;
+
+/* 每项的等待时间从上一条指令发出后计算。 */
+static const struct {
+    uint32_t wait_ms;
+    uint8_t bytes[5];
+} calibration_commands[] = {
+    {0U,     {0xFFU, 0xAAU, 0x69U, 0x88U, 0xB5U}}, /* 解锁 */
+    {200U,   {0xFFU, 0xAAU, 0x48U, 0x01U, 0x00U}}, /* 自动获取零偏 */
+    {500U,   {0xFFU, 0xAAU, 0x00U, 0x00U, 0x00U}}, /* 保存 */
+    {20000U, {0xFFU, 0xAAU, 0x27U, 0x48U, 0x00U}}  /* 回读 0x48 */
+};
+#define IMU_CAL_COMMAND_COUNT (sizeof(calibration_commands) / sizeof(calibration_commands[0]))
+static size_t calibration_command_index;
+static uint32_t calibration_command_ms;
+static platform_err_t calibration_result = PLATFORM_ERR_NOT_INITIALIZED;
 
 /**
  * @brief 将一个接收块交给流式解析器并独立更新两种样本
@@ -56,6 +72,15 @@ static void parse_chunk(const imu_uart_chunk_t *chunk)
             state.gyro_z_ms = chunk->received_ms;
             ++state.gyro_z_sequence;
             state.gyro_z_valid = true;
+            break;
+        case WT_IMU_REGISTER_REPLY:
+            if (calibration_result == PLATFORM_ERR_BUSY &&
+                calibration_command_index == IMU_CAL_COMMAND_COUNT &&
+                chunk->received_ms - calibration_command_ms < IMU_CAL_REPLY_TIMEOUT_MS) {
+                /* 0x5F 回包的前两个数据字节为本次查询的 0x48 值。 */
+                calibration_result = parser.frame[2] == 0U && parser.frame[3] == 0U
+                    ? PLATFORM_ERR_OK : PLATFORM_ERR_FAIL;
+            }
             break;
         default:
             break;
@@ -92,6 +117,48 @@ static platform_err_t configure_output(uint32_t now)
     return err;
 }
 
+platform_err_t bsp_imu_start_yaw_calibration(void)
+{
+    const uint32_t now = imu_uart_now_ms();
+    if (calibration_result == PLATFORM_ERR_BUSY) return PLATFORM_ERR_BUSY;
+    if (!initialized || !state.yaw_valid || now - state.yaw_ms >= CFG_IMU_FEEDBACK_TIMEOUT_MS) {
+        return PLATFORM_ERR_NOT_INITIALIZED;
+    }
+    if (startup_command_index < sizeof(startup_commands) / sizeof(startup_commands[0])) {
+        return PLATFORM_ERR_BUSY;
+    }
+    calibration_command_index = 0U;
+    calibration_command_ms = now;
+    calibration_result = PLATFORM_ERR_BUSY;
+    return PLATFORM_ERR_OK;
+}
+
+platform_err_t bsp_imu_yaw_calibration_result(void)
+{
+    return calibration_result;
+}
+
+/** @brief 按指令间隔推进校准 并为寄存器回读设置时限 */
+static void poll_calibration(uint32_t now)
+{
+    const uint32_t elapsed = now - calibration_command_ms;
+    const size_t index = calibration_command_index;
+    if (index == IMU_CAL_COMMAND_COUNT) {
+        if (elapsed >= IMU_CAL_REPLY_TIMEOUT_MS) calibration_result = PLATFORM_ERR_TIMEOUT;
+        return;
+    }
+    if (elapsed < calibration_commands[index].wait_ms) return;
+    const platform_err_t err = imu_uart_write(calibration_commands[index].bytes,
+                                              sizeof(calibration_commands[index].bytes));
+    if (err != PLATFORM_ERR_OK) {
+        calibration_result = err == PLATFORM_ERR_BUSY ? PLATFORM_ERR_FAIL : err;
+        return;
+    }
+    ++calibration_command_index;
+    /* 按发送前时刻匹配寄存器回包 传感器可能在发送函数返回前开始应答。 */
+    calibration_command_ms = calibration_command_index == IMU_CAL_COMMAND_COUNT ? now : imu_uart_now_ms();
+}
+
 platform_err_t bsp_imu_init(void)
 {
     if (initialized) {
@@ -112,6 +179,9 @@ platform_err_t bsp_imu_poll(void)
     }
     const platform_err_t err = imu_uart_recover();
     if (err != PLATFORM_ERR_OK) {
+        if (calibration_result == PLATFORM_ERR_BUSY) {
+            calibration_result = err == PLATFORM_ERR_BUSY ? PLATFORM_ERR_FAIL : err;
+        }
         return err;
     }
     for (uint8_t i = 0U; i < IMU_POLL_CHUNK_LIMIT; ++i) {
@@ -121,7 +191,11 @@ platform_err_t bsp_imu_poll(void)
         }
         parse_chunk(&chunk);
     }
-    return configure_output(imu_uart_now_ms());
+    const uint32_t now = imu_uart_now_ms();
+    if (calibration_result == PLATFORM_ERR_BUSY) {
+        poll_calibration(now);
+    }
+    return configure_output(now);
 }
 
 platform_err_t bsp_imu_get_state(bsp_imu_state_t *out)

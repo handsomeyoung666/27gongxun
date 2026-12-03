@@ -84,23 +84,21 @@ static void refresh_positions(const aux_status_t axes[2], uint32_t now)
     const bool x_valid = valid_position(&axes[0].feedback, now);
     const bool z_valid = valid_position(&axes[1].feedback, now);
     const bool r_valid = r_status.feedback_valid && r_status.feedback.motor_error == 0U;
-    if (arm.phase == ARM_REFERENCING) {
-        const bool valid[] = {x_valid, z_valid};
-        for (unsigned i = 0; i < 2U; ++i) {
-            if (!home_set[i] && valid[i] && axis_stopped(&axes[i])) {
-                home_raw[i] = axes[i].feedback.position_raw;
-                home_set[i] = true;
-            }
+    const bool valid[] = {x_valid, z_valid};
+    for (unsigned i = 0; i < 2U; ++i) {
+        if (!home_set[i] && valid[i] && axis_stopped(&axes[i])) {
+            home_raw[i] = axes[i].feedback.position_raw;
+            home_set[i] = true;
         }
-        /* R 轴初始化已在第一帧有效停止回包时建立零点。 */
-        if (home_set[0] && home_set[1] && r_valid && r_stopped()) {
-            arm.reference_valid = true;
-            arm.phase = ARM_READY;
-        }
+    }
+    /* R 轴初始化已在第一帧有效停止回包时建立零点。 */
+    if (arm.phase == ARM_REFERENCING && home_set[0] && home_set[1] && r_valid && r_stopped()) {
+        arm.reference_valid = true;
+        arm.phase = ARM_READY;
     }
     arm.x_valid = home_set[0] && x_valid;
     arm.z_valid = home_set[1] && z_valid;
-    arm.r_valid = arm.reference_valid && r_valid;
+    arm.r_valid = r_valid;
     if (arm.x_valid) arm.x_raw = axes[0].feedback.position_raw - home_raw[0];
     if (arm.z_valid) arm.z_raw = axes[1].feedback.position_raw - home_raw[1];
     if (arm.r_valid) arm.r_deg = r_status.feedback.angle_deg;
@@ -127,7 +125,9 @@ static platform_err_t validate(const arm_step_t *step)
     case ARM_STEP_X:
     case ARM_STEP_Z: {
         const uint32_t ppr = step->kind == ARM_STEP_X ? ARM_X_PULSES_PER_REV : ARM_Z_PULSES_PER_REV;
-        if (step->speed_x10 > ZDT_RPM_X10_MAX) return PLATFORM_ERR_PARAM;
+        if (step->speed_x10 > ZDT_RPM_X10_MAX || abs_raw(step->target.position_pulse) > AUX_PULSE_LIMIT) {
+            return PLATFORM_ERR_PARAM;
+        }
         if (ppr == 0U) return PLATFORM_ERR_NOT_INITIALIZED;
         return ppr <= 1000000U ? PLATFORM_ERR_OK : PLATFORM_ERR_PARAM;
     }
@@ -298,37 +298,18 @@ void arm_service_process_r(void)
     unlock_arm();
 }
 
-/**
- * @brief 将编码器位置差换成驱动脉冲并提交相对运动
- * @param step 当前 X/Z 步骤 使用其中的转速及加速度
- * @param index 轴序号 0 为 X 且 1 为 Z
- * @param delta 目标减当前位置 单位为反馈计数
- * @param now 当前毫秒计数
- * @return 已提交或正在等候驱动时返回 BUSY 其余错误直接返回
- */
-static platform_err_t submit_xz(const arm_step_t *step, unsigned index, int64_t delta, uint32_t now)
-{
-    const uint32_t ppr = index == 0U ? ARM_X_PULSES_PER_REV : ARM_Z_PULSES_PER_REV;
-    const int64_t magnitude = abs_raw(delta);
-    /* 0x36 回包包含独立符号位和 32 位幅值 差值及脉冲换算使用 64 位。 */
-    const int64_t pulses = (magnitude * ppr + ARM_XZ_RAW_PER_REV / 2) / ARM_XZ_RAW_PER_REV;
-    if (pulses == 0 || pulses > AUX_PULSE_LIMIT) return PLATFORM_ERR_PARAM;
-    const aux_request_t command = {
-        .op = AUX_POSITION, .mode = ZDT_POS_REL_NOW, .value = (int32_t)(delta < 0 ? -pulses : pulses),
-        .speed = step->speed_x10 != 0U ? step->speed_x10 : ARM_XZ_DEFAULT_SPEED_X10,
-        .accel = step->accel != 0U ? step->accel : ARM_XZ_DEFAULT_ACCEL
-    };
-    const platform_err_t result = aux_motor_submit(addresses[index], command, now, &axis_sequence);
-    if (result == PLATFORM_ERR_OK) step_phase = STEP_MOVING;
-    return result == PLATFORM_ERR_OK ? PLATFORM_ERR_BUSY : result;
-}
-
+/** @brief 按相对零点的脉冲目标移动 X/Z 并用编码器反馈确认到位 */
 static platform_err_t process_xz(const arm_step_t *step, const aux_status_t axes[2], uint32_t now)
 {
     const unsigned index = step->kind == ARM_STEP_X ? 0U : 1U;
     const aux_status_t *axis = &axes[index];
-    const int64_t delta = home_raw[index] + step->target.position_raw - axis->feedback.position_raw;
+    const uint32_t ppr = index == 0U ? ARM_X_PULSES_PER_REV : ARM_Z_PULSES_PER_REV;
     const int64_t tolerance = index == 0U ? ARM_X_TOL_RAW : ARM_Z_TOL_RAW;
+    const int64_t current_raw = axis->feedback.position_raw - home_raw[index];
+    /* 将目标脉冲和当前位置的计数同尺度相减 下发前再四舍五入到整脉冲。 */
+    const int64_t delta_scaled = step->target.position_pulse * ARM_XZ_RAW_PER_REV - current_raw * ppr;
+    const int64_t magnitude = abs_raw(delta_scaled);
+    const bool at_target = magnitude <= tolerance * ppr;
     if (step_phase != STEP_START &&
         (axis->sequence != axis_sequence || axis->phase == AUX_ERROR || axis->op == AUX_STOP)) {
         return axis->error != PLATFORM_ERR_OK ? axis->error : PLATFORM_ERR_FAIL;
@@ -344,17 +325,26 @@ static platform_err_t process_xz(const arm_step_t *step, const aux_status_t axes
     if (step_phase == STEP_MOVING) {
         /* 驱动到位后再确认当前位置落在动作表的目标范围内。 */
         return axis->phase == AUX_POSITION_DONE && valid_position(&axis->feedback, now) &&
-               abs_raw(delta) <= tolerance ? PLATFORM_ERR_OK : PLATFORM_ERR_BUSY;
+               at_target ? PLATFORM_ERR_OK : PLATFORM_ERR_BUSY;
     }
     if (!valid_position(&axis->feedback, now)) return PLATFORM_ERR_BUSY;
-    if (abs_raw(delta) <= tolerance) return PLATFORM_ERR_OK;
+    if (at_target) return PLATFORM_ERR_OK;
     if (!axis->enable_confirmed) {
         const aux_request_t enable = {.op = AUX_ENABLE};
         const platform_err_t result = aux_motor_submit(addresses[index], enable, now, &axis_sequence);
         if (result == PLATFORM_ERR_OK) step_phase = STEP_ENABLE;
         return result == PLATFORM_ERR_OK ? PLATFORM_ERR_BUSY : result;
     }
-    return submit_xz(step, index, delta, now);
+    const int64_t pulses = (magnitude + ARM_XZ_RAW_PER_REV / 2) / ARM_XZ_RAW_PER_REV;
+    if (pulses == 0 || pulses > AUX_PULSE_LIMIT) return PLATFORM_ERR_PARAM;
+    const aux_request_t command = {
+        .op = AUX_POSITION, .mode = ZDT_POS_REL_NOW, .value = (int32_t)(delta_scaled < 0 ? -pulses : pulses),
+        .speed = step->speed_x10 != 0U ? step->speed_x10 : ARM_XZ_DEFAULT_SPEED_X10,
+        .accel = step->accel != 0U ? step->accel : ARM_XZ_DEFAULT_ACCEL
+    };
+    const platform_err_t result = aux_motor_submit(addresses[index], command, now, &axis_sequence);
+    if (result == PLATFORM_ERR_OK) step_phase = STEP_MOVING;
+    return result == PLATFORM_ERR_OK ? PLATFORM_ERR_BUSY : result;
 }
 
 /** @brief 夹爪串口同步事务由机械臂任务等候，等候期间释放服务互斥 */

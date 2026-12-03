@@ -10,6 +10,7 @@
 #define WT_IMU_FRAME_HEAD 0x55U
 #define WT_IMU_ID_GYRO 0x52U
 #define WT_IMU_ID_ANGLE 0x53U
+#define WT_IMU_ID_REGISTER 0x5FU
 #define WT_IMU_GYRO_FS 2000.0f
 #define WT_IMU_ANGLE_FS 180.0f
 #define WT_IMU_RAW_FS 32768.0f
@@ -61,6 +62,9 @@ wt_imu_sample_kind_t wt_imu_push_byte(wt_imu_parser_t *parser, uint8_t byte, flo
 
     parser->size = 0U;
     const uint8_t type = parser->frame[1];
+    if (type == WT_IMU_ID_REGISTER) {
+        return WT_IMU_REGISTER_REPLY;
+    }
     if (type != WT_IMU_ID_ANGLE && type != WT_IMU_ID_GYRO) {
         return WT_IMU_NO_SAMPLE;
     }

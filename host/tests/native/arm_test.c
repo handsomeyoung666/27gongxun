@@ -59,7 +59,7 @@ int main(void)
     if (ARM_X_PULSES_PER_REV == 0U) {
         const arm_step_t incomplete[] = {
             group[0],
-            {.kind = ARM_STEP_X, .target.position_raw = 3000, .speed_x10 = 100U, .timeout_ms = 1000U}
+            {.kind = ARM_STEP_X, .target.position_pulse = 100, .speed_x10 = 100U, .timeout_ms = 1000U}
         };
         assert(arm_service_start_group(incomplete, 2U) == PLATFORM_ERR_NOT_INITIALIZED);
         assert(state().phase == ARM_READY);
@@ -108,28 +108,37 @@ int main(void)
     assert(arm.phase == ARM_FAULT && arm.error == PLATFORM_ERR_TIMEOUT);
     assert(arm.step_index == 0U && test_r_mode == 0U);
 
-    if (ARM_X_PULSES_PER_REV != 0U && ARM_Z_PULSES_PER_REV != 0U && ARM_GRIP_SPEED != 0U) {
-        static const arm_step_t axes_and_grip[] = {
-            {.kind = ARM_STEP_X, .target.position_raw = 68036, .timeout_ms = 1200U},
-            {.kind = ARM_STEP_Z, .target.position_raw = -65536, .speed_x10 = 100U, .accel = 75U, .timeout_ms = 1200U},
-            {.kind = ARM_STEP_GRIP_CLOSE, .timeout_ms = 500U}
+    if (ARM_X_PULSES_PER_REV != 0U && ARM_Z_PULSES_PER_REV != 0U) {
+        static const arm_step_t axes[] = {
+            {.kind = ARM_STEP_X, .target.position_pulse = ARM_X_PULSES_PER_REV, .timeout_ms = 1200U},
+            {.kind = ARM_STEP_Z, .target.position_pulse = -(int32_t)ARM_Z_PULSES_PER_REV,
+             .speed_x10 = 100U, .accel = 75U, .timeout_ms = 1200U},
         };
-        assert(arm_service_start_group(axes_and_grip, 3U) == PLATFORM_ERR_OK);
+        /* X 已在半圈处 目标为相对上电零点的一圈 因此只应再走半圈。 */
+        test_aux[0].position_raw = 20000 + ARM_XZ_RAW_PER_REV / 2;
         run_for(250U);
-        assert(test_aux_last_pulse[0] == (int32_t)ARM_X_PULSES_PER_REV);
+        assert(arm_service_start_group(axes, 2U) == PLATFORM_ERR_OK);
+        run_for(250U);
+        assert(test_aux_last_pulse[0] == (int32_t)((ARM_X_PULSES_PER_REV + 1U) / 2U));
         assert(test_aux_last_rpm_x10[0] == ZDT_RPM_X10_MAX && test_aux_last_accel[0] == ZDT_ACCEL_MAX);
         assert(test_aux_last_pulse[1] == 0 && state().step_index == 0U);
-        test_aux[0].position_raw = 88036;
+        test_aux[0].position_raw = 20000 + ARM_XZ_RAW_PER_REV;
         test_aux[0].flags |= ZDT_FLAG_REACHED;
         run_for(350U);
         assert(test_aux_last_pulse[1] == -(int32_t)ARM_Z_PULSES_PER_REV);
         assert(test_aux_last_rpm_x10[1] == 100U && test_aux_last_accel[1] == 75U);
         assert(state().step_index == 1U);
-        test_aux[1].position_raw = -95536;
+        test_aux[1].position_raw = -30000 - ARM_XZ_RAW_PER_REV;
         test_aux[1].flags |= ZDT_FLAG_REACHED;
-        run_for(550U);
+        run_for(350U);
+        assert(state().phase == ARM_DONE && state().step_index == 2U);
+    }
+    if (ARM_GRIP_SPEED != 0U) {
+        static const arm_step_t grip[] = {{.kind = ARM_STEP_GRIP_CLOSE, .timeout_ms = 500U}};
+        assert(arm_service_start_group(grip, 1U) == PLATFORM_ERR_OK);
+        run_for(100U);
         arm = state();
-        assert(arm.phase == ARM_DONE && arm.step_index == 3U);
+        assert(arm.phase == ARM_DONE && arm.step_index == 1U);
         assert(arm.grip_valid && arm.grip_position == ARM_GRIP_CLOSE_POSITION);
     }
     return 0;
