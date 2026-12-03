@@ -8,6 +8,12 @@
 /** @brief IMU 串口 HAL 句柄  */
 #define BOARD_IMU_UART_HANDLE huart2
 
+/** @brief Debug 固件启动独立 IMU 测试 设为 0 恢复完整应用 */
+#define BOARD_IMU_DEBUG_LOG 1
+
+/** @brief 主控 U9 调试接头的串口 TX 为 PC10 */
+#define BOARD_IMU_DEBUG_UART_HANDLE huart4
+
 /** @brief 一次 DMA 接收使用的缓冲长度 单位字节 */
 #define BOARD_IMU_RX_BUF_LEN 88U
 

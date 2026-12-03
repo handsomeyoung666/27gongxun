@@ -3,6 +3,80 @@
  * @brief 用 CMSIS RTOS2 调度应用任务
  */
 #include "app_main.h"
+#include "board_imu_config.h"
+#include "cmsis_os2.h"
+
+#if defined(DEBUG) && BOARD_IMU_DEBUG_LOG
+
+#include "usart.h"
+#include "wt_imu_adaption.h"
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+
+#define IMU_DEBUG_POLL_MS 5U
+#define IMU_DEBUG_LOG_MS 100U
+#define DEBUG_OUT(...) debug_out(__VA_ARGS__)
+
+/** @brief 将一行调试文本写到 U9 串口 */
+static void debug_out(const char *format, ...)
+{
+    char line[96];
+    va_list args;
+    va_start(args, format);
+    const int size = vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    if (size > 0 && (size_t)size < sizeof(line)) {
+        (void)HAL_UART_Transmit(&BOARD_IMU_DEBUG_UART_HANDLE, (const uint8_t *)line, (uint16_t)size, 20U);
+    }
+}
+
+/** @brief 将有效读数格式化为三位小数 失效时显示 NA */
+static void format_imu_value(char *text, size_t size, float value, bool valid)
+{
+    if (!valid) {
+        (void)snprintf(text, size, "NA");
+        return;
+    }
+    const long scaled = lroundf(value * 1000.0f);
+    const long magnitude = scaled < 0 ? -scaled : scaled;
+    (void)snprintf(text, size, "%s%ld.%03ld", scaled < 0 ? "-" : "",
+                   magnitude / 1000L, magnitude % 1000L);
+}
+
+/** @brief 独立运行 IMU 接收和串口日志 */
+static void imu_debug_task(void *argument)
+{
+    (void)argument;
+    const uint32_t period = (osKernelGetTickFreq() * IMU_DEBUG_POLL_MS + 999U) / 1000U;
+    uint32_t last_log_ms = HAL_GetTick();
+    bool started = false;
+    DEBUG_OUT("[IMU] serial test started\r\n");
+    for (;;) {
+        if (!started) started = bsp_imu_init() == PLATFORM_ERR_OK;
+        bsp_imu_state_t imu = {0};
+        if (started && bsp_imu_poll() == PLATFORM_ERR_OK) {
+            (void)bsp_imu_get_state(&imu);
+        }
+        const uint32_t now = HAL_GetTick();
+        if (now - last_log_ms >= IMU_DEBUG_LOG_MS) {
+            last_log_ms = now;
+            char yaw[18], gyro_z[18];
+            format_imu_value(yaw, sizeof(yaw), imu.yaw_deg, imu.yaw_valid);
+            format_imu_value(gyro_z, sizeof(gyro_z), imu.gyro_z_dps, imu.gyro_z_valid);
+            DEBUG_OUT("[IMU] yaw_deg=%s gyro_z_dps=%s\r\n", yaw, gyro_z);
+        }
+        (void)osDelay(period);
+    }
+}
+
+platform_err_t app_start(void)
+{
+    const osThreadAttr_t attr = {.name = "imu_debug", .stack_size = 2048U, .priority = osPriorityNormal};
+    return osThreadNew(imu_debug_task, NULL, &attr) != NULL ? PLATFORM_ERR_OK : PLATFORM_ERR_NO_MEMORY;
+}
+
+#else
 
 #include "arm_service.h"
 #include "board_chassis_config.h"
@@ -13,7 +87,6 @@
 #include "chassis_service.h"
 #include "navigation_service.h"
 #include "aux_motor_service.h"
-#include "cmsis_os2.h"
 #include "main.h"
 
 /**
@@ -133,3 +206,5 @@ platform_err_t app_start(void)
     }
     return PLATFORM_ERR_OK;
 }
+
+#endif
