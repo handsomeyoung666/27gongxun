@@ -29,7 +29,9 @@
 #define ARM_GRIP_SPEED 0U
 #define ARM_GRIP_TOL_POSITION 10U
 
-/* 标定后在这里填固定动作表 X/Z 目标写相对上电零点的控制脉冲。 */
+/* 标定后填写动作表。ARM_STEP_MOVE 用 target.move.axes 选择本步运动的轴。
+ * 例如 ARM_AXIS_X | ARM_AXIS_R 表示 X 和 R 一起运动。选中轴的零目标表示回零。
+ */
 #ifndef ARM_PICK_STEPS
 #define ARM_PICK_STEPS {{.kind = ARM_STEP_NONE}}
 #endif

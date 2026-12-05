@@ -24,19 +24,28 @@ typedef enum {
     STEP_MOVING  /* 等待已下发的目标到位 */
 } step_phase_t;
 
+/** @brief 本步单个 CAN 轴的执行进度及反馈请求时间 */
+typedef struct {
+    step_phase_t phase;
+    uint32_t sequence;
+    uint32_t flags_ms;
+} xz_step_t;
+
 static osMutexId_t arm_mutex;
 static arm_status_t arm;
 static const arm_step_t *steps;
 static const arm_step_t pick_steps[] = ARM_PICK_STEPS;
 static const arm_step_t place_steps[] = ARM_PLACE_STEPS;
 static const arm_step_t retract_steps[] = ARM_RETRACT_STEPS;
-static step_phase_t step_phase;
-static uint32_t step_ms, axis_sequence, flags_ms, grip_ms, r_retry_ms;
-static bool r_commanded, r_stop_pending, grip_stop_needed;
+static xz_step_t xz_steps[2];
+static uint32_t step_ms, grip_ms, r_retry_ms;
+static bool r_step_commanded, r_commanded, r_stop_pending, grip_commanded, grip_stop_needed;
 static m8010_diag_state_t r_status;
 static int64_t home_raw[2];
 static bool home_set[2];
 static const uint8_t addresses[2] = {CFG_ZDT_SLOT4_ADDR, CFG_ZDT_SLOT5_ADDR};
+static const uint8_t xz_masks[2] = {ARM_AXIS_X, ARM_AXIS_Z};
+static const uint32_t pulses_per_rev[2] = {ARM_X_PULSES_PER_REV, ARM_Z_PULSES_PER_REV};
 
 static bool lock_arm(void)
 {
@@ -116,23 +125,35 @@ static void request_stop(platform_err_t error, uint32_t now)
     grip_ms = now - ARM_RETRY_MS;
 }
 
+static platform_err_t validate_move(const arm_step_t *step)
+{
+    const uint8_t axes = step->target.move.axes;
+    if (axes == 0U || (axes & ~(ARM_AXIS_X | ARM_AXIS_Z | ARM_AXIS_R)) != 0U) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if ((axes & (ARM_AXIS_X | ARM_AXIS_Z)) != 0U && step->speed_x10 > ZDT_RPM_X10_MAX) {
+        return PLATFORM_ERR_PARAM;
+    }
+    const int32_t targets[2] = {step->target.move.x_pulse, step->target.move.z_pulse};
+    for (unsigned i = 0; i < 2U; ++i) {
+        if ((axes & xz_masks[i]) == 0U) continue;
+        if (pulses_per_rev[i] == 0U) return PLATFORM_ERR_NOT_INITIALIZED;
+        if (pulses_per_rev[i] > 1000000U || abs_raw(targets[i]) > AUX_PULSE_LIMIT) {
+            return PLATFORM_ERR_PARAM;
+        }
+    }
+    if ((axes & ARM_AXIS_R) != 0U && !isfinite(step->target.move.r_deg)) return PLATFORM_ERR_PARAM;
+    return PLATFORM_ERR_OK;
+}
+
 static platform_err_t validate(const arm_step_t *step)
 {
     if (step->kind == ARM_STEP_NONE) return PLATFORM_ERR_NOT_INITIALIZED;
     if (step->kind == ARM_STEP_WAIT) return PLATFORM_ERR_OK;
     if (step->timeout_ms == 0U || step->timeout_ms > INT32_MAX) return PLATFORM_ERR_PARAM;
     switch (step->kind) {
-    case ARM_STEP_X:
-    case ARM_STEP_Z: {
-        const uint32_t ppr = step->kind == ARM_STEP_X ? ARM_X_PULSES_PER_REV : ARM_Z_PULSES_PER_REV;
-        if (step->speed_x10 > ZDT_RPM_X10_MAX || abs_raw(step->target.position_pulse) > AUX_PULSE_LIMIT) {
-            return PLATFORM_ERR_PARAM;
-        }
-        if (ppr == 0U) return PLATFORM_ERR_NOT_INITIALIZED;
-        return ppr <= 1000000U ? PLATFORM_ERR_OK : PLATFORM_ERR_PARAM;
-    }
-    case ARM_STEP_R:
-        return isfinite(step->target.angle_deg) ? PLATFORM_ERR_OK : PLATFORM_ERR_PARAM;
+    case ARM_STEP_MOVE:
+        return validate_move(step);
     case ARM_STEP_GRIP_OPEN:
     case ARM_STEP_GRIP_CLOSE:
         return ARM_GRIP_SPEED > 0U && ARM_GRIP_SPEED <= INT16_MAX &&
@@ -145,10 +166,13 @@ static platform_err_t validate(const arm_step_t *step)
 
 static void begin_step(uint32_t now)
 {
-    step_phase = STEP_START;
     step_ms = now;
     grip_ms = now - ARM_GRIP_POLL_MS;
-    flags_ms = now - ARM_FLAGS_PERIOD_MS;
+    grip_commanded = false;
+    r_step_commanded = false;
+    for (unsigned i = 0U; i < 2U; ++i) {
+        xz_steps[i] = (xz_step_t){.phase = STEP_START, .flags_ms = now - ARM_FLAGS_PERIOD_MS};
+    }
     arm.step_kind = steps[arm.step_index].kind;
 }
 
@@ -275,13 +299,13 @@ void arm_service_process_r(void)
         r_retry_ms = now + ARM_RETRY_MS;
     }
     /* UART5 任务直接从当前步骤读取目标 动作组只等待保持状态。 */
-    if (arm.phase == ARM_RUNNING && arm.step_kind == ARM_STEP_R && step_phase == STEP_START) {
+    if (arm.phase == ARM_RUNNING && arm.step_kind == ARM_STEP_MOVE && !r_step_commanded) {
         const arm_step_t *step = &steps[arm.step_index];
-        if (!step_expired(step, now)) {
-            const platform_err_t result = m8010_diag_move(step->target.angle_deg);
+        if ((step->target.move.axes & ARM_AXIS_R) != 0U && !step_expired(step, now)) {
+            const platform_err_t result = m8010_diag_move(step->target.move.r_deg);
             if (result == PLATFORM_ERR_OK) {
                 r_commanded = true;
-                step_phase = STEP_MOVING;
+                r_step_commanded = true;
             } else if (result != PLATFORM_ERR_BUSY) {
                 request_stop(result, now);
             }
@@ -299,30 +323,31 @@ void arm_service_process_r(void)
 }
 
 /** @brief 按相对零点的脉冲目标移动 X/Z 并用编码器反馈确认到位 */
-static platform_err_t process_xz(const arm_step_t *step, const aux_status_t axes[2], uint32_t now)
+static platform_err_t process_xz(const arm_step_t *step, unsigned index,
+                                 const aux_status_t *axis, uint32_t now)
 {
-    const unsigned index = step->kind == ARM_STEP_X ? 0U : 1U;
-    const aux_status_t *axis = &axes[index];
-    const uint32_t ppr = index == 0U ? ARM_X_PULSES_PER_REV : ARM_Z_PULSES_PER_REV;
+    xz_step_t *progress = &xz_steps[index];
+    const uint32_t ppr = pulses_per_rev[index];
     const int64_t tolerance = index == 0U ? ARM_X_TOL_RAW : ARM_Z_TOL_RAW;
+    const int32_t target = index == 0U ? step->target.move.x_pulse : step->target.move.z_pulse;
     const int64_t current_raw = axis->feedback.position_raw - home_raw[index];
     /* 将目标脉冲和当前位置的计数同尺度相减 下发前再四舍五入到整脉冲。 */
-    const int64_t delta_scaled = step->target.position_pulse * ARM_XZ_RAW_PER_REV - current_raw * ppr;
+    const int64_t delta_scaled = target * ARM_XZ_RAW_PER_REV - current_raw * ppr;
     const int64_t magnitude = abs_raw(delta_scaled);
     const bool at_target = magnitude <= tolerance * ppr;
-    if (step_phase != STEP_START &&
-        (axis->sequence != axis_sequence || axis->phase == AUX_ERROR || axis->op == AUX_STOP)) {
+    if (progress->phase != STEP_START &&
+        (axis->sequence != progress->sequence || axis->phase == AUX_ERROR || axis->op == AUX_STOP)) {
         return axis->error != PLATFORM_ERR_OK ? axis->error : PLATFORM_ERR_FAIL;
     }
-    if (step_phase == STEP_ENABLE) {
-        if (axis->enable_confirmed && axis->phase == AUX_IDLE) step_phase = STEP_START;
+    if (progress->phase == STEP_ENABLE) {
+        if (axis->enable_confirmed && axis->phase == AUX_IDLE) progress->phase = STEP_START;
         return PLATFORM_ERR_BUSY;
     }
-    if (now - flags_ms >= ARM_FLAGS_PERIOD_MS) {
-        flags_ms = now;
+    if (now - progress->flags_ms >= ARM_FLAGS_PERIOD_MS) {
+        progress->flags_ms = now;
         (void)aux_motor_refresh(addresses[index]);
     }
-    if (step_phase == STEP_MOVING) {
+    if (progress->phase == STEP_MOVING) {
         /* 驱动到位后再确认当前位置落在动作表的目标范围内。 */
         return axis->phase == AUX_POSITION_DONE && valid_position(&axis->feedback, now) &&
                at_target ? PLATFORM_ERR_OK : PLATFORM_ERR_BUSY;
@@ -331,8 +356,8 @@ static platform_err_t process_xz(const arm_step_t *step, const aux_status_t axes
     if (at_target) return PLATFORM_ERR_OK;
     if (!axis->enable_confirmed) {
         const aux_request_t enable = {.op = AUX_ENABLE};
-        const platform_err_t result = aux_motor_submit(addresses[index], enable, now, &axis_sequence);
-        if (result == PLATFORM_ERR_OK) step_phase = STEP_ENABLE;
+        const platform_err_t result = aux_motor_submit(addresses[index], enable, now, &progress->sequence);
+        if (result == PLATFORM_ERR_OK) progress->phase = STEP_ENABLE;
         return result == PLATFORM_ERR_OK ? PLATFORM_ERR_BUSY : result;
     }
     const int64_t pulses = (magnitude + ARM_XZ_RAW_PER_REV / 2) / ARM_XZ_RAW_PER_REV;
@@ -342,16 +367,34 @@ static platform_err_t process_xz(const arm_step_t *step, const aux_status_t axes
         .speed = step->speed_x10 != 0U ? step->speed_x10 : ARM_XZ_DEFAULT_SPEED_X10,
         .accel = step->accel != 0U ? step->accel : ARM_XZ_DEFAULT_ACCEL
     };
-    const platform_err_t result = aux_motor_submit(addresses[index], command, now, &axis_sequence);
-    if (result == PLATFORM_ERR_OK) step_phase = STEP_MOVING;
+    const platform_err_t result = aux_motor_submit(addresses[index], command, now, &progress->sequence);
+    if (result == PLATFORM_ERR_OK) progress->phase = STEP_MOVING;
     return result == PLATFORM_ERR_OK ? PLATFORM_ERR_BUSY : result;
+}
+
+/** @brief 推进本步所选轴 所有轴都到位后结束本步 */
+static platform_err_t process_move(const arm_step_t *step, const aux_status_t axes[2], uint32_t now)
+{
+    const uint8_t selected = step->target.move.axes;
+    bool waiting = false;
+    for (unsigned i = 0U; i < 2U; ++i) {
+        if ((selected & xz_masks[i]) == 0U) continue;
+        const platform_err_t result = process_xz(step, i, &axes[i], now);
+        if (result == PLATFORM_ERR_BUSY) waiting = true;
+        else if (result != PLATFORM_ERR_OK) return result;
+    }
+    /* R 轴沿用单轴调试的保持状态 确认属于本步下发的目标。 */
+    if ((selected & ARM_AXIS_R) != 0U && (!r_step_commanded || r_status.phase != M8010_DIAG_HOLDING)) {
+        waiting = true;
+    }
+    return waiting ? PLATFORM_ERR_BUSY : PLATFORM_ERR_OK;
 }
 
 /** @brief 夹爪串口同步事务由机械臂任务等候，等候期间释放服务互斥 */
 static platform_err_t process_grip(const arm_step_t *step, uint32_t now)
 {
     const uint16_t target = step->kind == ARM_STEP_GRIP_OPEN ? ARM_GRIP_OPEN_POSITION : ARM_GRIP_CLOSE_POSITION;
-    if (step_phase == STEP_MOVING && now - grip_ms < ARM_GRIP_POLL_MS) return PLATFORM_ERR_BUSY;
+    if (grip_commanded && now - grip_ms < ARM_GRIP_POLL_MS) return PLATFORM_ERR_BUSY;
 
     bsp_sts3032_state_t sample;
     unlock_arm();
@@ -368,7 +411,7 @@ static platform_err_t process_grip(const arm_step_t *step, uint32_t now)
         abs_raw((int64_t)sample.position - target) <= ARM_GRIP_TOL_POSITION) {
         return PLATFORM_ERR_OK;
     }
-    if (step_phase == STEP_MOVING) return sample.torque != 0U ? PLATFORM_ERR_BUSY : PLATFORM_ERR_FAIL;
+    if (grip_commanded) return sample.torque != 0U ? PLATFORM_ERR_BUSY : PLATFORM_ERR_FAIL;
 
     grip_stop_needed = true;
     if (sample.torque == 0U) {
@@ -383,7 +426,7 @@ static platform_err_t process_grip(const arm_step_t *step, uint32_t now)
     result = bsp_sts3032_move(ARM_GRIP_ID, target, 0U, ARM_GRIP_SPEED);
     (void)lock_arm();
     if (result != PLATFORM_ERR_OK) return result == PLATFORM_ERR_BUSY ? PLATFORM_ERR_FAIL : result;
-    step_phase = STEP_MOVING;
+    grip_commanded = true;
     return PLATFORM_ERR_BUSY;
 }
 
@@ -426,12 +469,8 @@ void arm_service_process(void)
             result = now - step_ms >= step->target.wait_ms ? PLATFORM_ERR_OK : PLATFORM_ERR_BUSY;
         } else if (step_expired(step, now)) {
             result = PLATFORM_ERR_TIMEOUT;
-        } else if (step->kind == ARM_STEP_X || step->kind == ARM_STEP_Z) {
-            result = process_xz(step, axes, now);
-        } else if (step->kind == ARM_STEP_R) {
-            /* 沿用单轴测试的保持状态 推进前确认本步目标已经接收。 */
-            result = step_phase == STEP_MOVING && r_status.phase == M8010_DIAG_HOLDING
-                ? PLATFORM_ERR_OK : PLATFORM_ERR_BUSY;
+        } else if (step->kind == ARM_STEP_MOVE) {
+            result = process_move(step, axes, now);
         } else {
             result = process_grip(step, now);
         }

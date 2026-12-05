@@ -39,6 +39,7 @@ typedef struct {
     uint32_t last_tx_error_tsr; /* 最近失败 TSR；后续成功不覆盖 */
     uint32_t last_tx_mailbox;   /* 最近发送的 HAL mailbox mask；未提交为 0 */
     uint32_t rx_count;          /* 接收的物理 CAN 帧数 */
+    uint32_t rx_error_count;    /* HAL 读取失败或帧长度异常 */
     uint32_t rx_overrun_count;  /* 接收溢出次数 */
     uint32_t last_hal_error;    /* 上一次 HAL 错误 */
     uint32_t last_esr;          /* 上一次错误状态寄存器 */
@@ -77,6 +78,12 @@ platform_err_t core_can_start(en_core_can_t id);
 platform_err_t core_can_stop(en_core_can_t id);
 
 /**
+ * @brief 等待 Bus-Off 恢复或重新初始化已锁存故障的端口
+ * @note 由 CAN 所属任务在取消运动命令后调用 保留接收回调和诊断计数
+ */
+platform_err_t core_can_recover(en_core_can_t id);
+
+/**
  * @brief 有界阻塞发送一帧经典 CAN
  *
  * @param id         逻辑 CAN 总线
@@ -91,7 +98,10 @@ platform_err_t core_can_send(en_core_can_t id, const core_can_frame_t *frame,
  * @brief 轮询接收 FIFO0
  *
  * @param id         逻辑 CAN 总线
- * @retval PLATFORM_ERR_OK/PLATFORM_ERR_PARAM/PLATFORM_ERR_NOT_INIT
+ * @retval PLATFORM_ERR_OK 轮询成功
+ * @retval PLATFORM_ERR_BUSY 本轮读取未完成 可在下一轮重试
+ * @retval PLATFORM_ERR_FAIL Bus-Off 或端口故障锁存
+ * @retval PLATFORM_ERR_NOT_INITIALIZED 端口尚未启动
  */
 platform_err_t core_can_poll(en_core_can_t id);
 

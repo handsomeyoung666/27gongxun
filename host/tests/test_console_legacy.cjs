@@ -22,6 +22,8 @@ const mock = function () {
   window.breakLink = false;
   window.mockArmFailure = false;
   window.mockHeldFlags = false;
+  window.mockOdomValid = true;
+  window.mockShutdown = false;
   window.mockHidden = false;
   Object.defineProperty(document, "hidden", { configurable: true, get: () => window.mockHidden });
   const tuning = [300000, 500000, 300000, 2000, 3000, 120000, 360000, 360000, 20000, 2000, 15000, 5000, 3000];
@@ -37,7 +39,7 @@ const mock = function () {
         const [id, verb, ...args] = new TextDecoder().decode(chunk).slice(1).split("*")[0].split(" ");
         window.sent.push([verb, ...args]);
         let answer = "OK";
-        if (verb === "PING") answer = ["STATE", mode, phase, action, window.mockHeldFlags && mode === 3 ? 2 : error, (seq++) >>> 0, 1, world, 0, ...(world ? [0, 0, 0] : [125000, -25200, 9000]), 1000, -2000, 0].join(" ");
+        if (verb === "PING") answer = ["STATE", mode, phase, action, window.mockHeldFlags && mode === 3 ? 2 : error, (seq++) >>> 0, Number(window.mockOdomValid), world, Number(window.mockShutdown), ...(world ? [0, 0, 0] : [125000, -25200, 9000]), 1000, -2000, 0].join(" ");
         else if (verb === "DIAG") {
           source.enqueue(encodeFrame(0, ["ARMINFO", mode, armMask, armSlot, error].join(" ")));
           answer = "FAULTINFO 3 0 0 0 0 0";
@@ -157,14 +159,24 @@ const mock = function () {
     await until("document.getElementById('notice').textContent.includes('已应用参数')");
     assert.ok(await evaluate("sent.some(([verb, speed]) => verb === 'SET' && speed === '350000')"));
     assert.equal(await evaluate("document.getElementById('arm').textContent"), "一键使能");
-    await evaluate("window.mockArmFailure = true");
+    await evaluate("window.mockOdomValid = false");
+    await until("document.getElementById('arm').disabled && document.getElementById('arm-feedback').textContent.includes('等待电机位置反馈')");
+    await evaluate("window.mockOdomValid = true; window.mockShutdown = true");
+    await until("document.getElementById('arm').disabled && document.getElementById('arm-feedback').textContent.includes('等待底盘停车或失能')");
+    await evaluate("window.mockShutdown = false; window.mockArmFailure = true");
+    await until("!document.getElementById('arm').disabled");
     await click("#arm");
     await until("document.getElementById('arm-feedback').textContent.includes('2 / 4')");
+    assert.equal(await evaluate("document.getElementById('wheel-arm-0').textContent"), "已确认");
+    assert.equal(await evaluate("document.getElementById('wheel-arm-2').textContent"), "等待确认");
     await until("document.getElementById('arm-feedback').textContent.includes('右前轮')");
+    assert.equal(await evaluate("document.getElementById('wheel-arm-2').textContent"), "使能失败");
     await evaluate("window.mockArmFailure = false");
     await click("#arm");
     await until("document.getElementById('mode-state').textContent === '已就绪'");
     assert.equal(await evaluate("document.getElementById('arm-feedback').textContent"), "四轮使能已确认");
+    assert.equal(await evaluate("document.getElementById('arm').textContent"), "已使能");
+    await until("[0,1,2,3].every(i => document.getElementById('wheel-arm-'+i).textContent === '已确认')");
     assert.ok(await evaluate("document.getElementById('goto').disabled"));
     await click("#origin");
     await until("!document.getElementById('goto').disabled");

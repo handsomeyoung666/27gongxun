@@ -32,6 +32,7 @@ typedef struct {
     uint8_t latched_faults;     /* 上电以来出现过的协议和设备故障 */
     bool position_valid;        /* 已收到有效位置回包 */
     bool flags_valid;           /* 已收到有效状态回包 */
+    bool flags_refresh_pending; /* 轮位查询被拒绝 需要确认驱动状态 */
 } bsp_zdt_state_t;
 
 /**
@@ -47,6 +48,9 @@ platform_err_t bsp_zdt_init(void);
  * @return CAN 端口轮询结果或未初始化错误
  */
 platform_err_t bsp_zdt_poll(void);
+
+/** @brief 恢复 CAN 端口 总线恢复后由任务重新请求反馈 */
+platform_err_t bsp_zdt_recover(void);
 
 /**
  * @brief 按槽位发送使能命令

@@ -272,7 +272,7 @@ static double turn_clearance(const nav_map_t *m,const nav_robot_t *r,const nav_o
 
 /** @brief 在满足转向约束的候选路线中选择平移距离最短的一条 */
 bool nav_plan_next_turn(const nav_map_t *m,const nav_robot_t *r,const nav_obstacle_t *obs,int count,
-    int start,int goal,double start_yaw,double target_yaw,nav_heading_plan_t *out) {
+    int start,int goal,double start_yaw,double target_yaw,bool turn_at_start,nav_heading_plan_t *out) {
     if (!out) return false;
     *out=(nav_heading_plan_t){.turn_index=-1,.start_yaw=start_yaw,.target_yaw=target_yaw};
     if (!r || start<0 || start>=NAV_NODES || goal<0 || goal>=NAV_NODES ||
@@ -293,6 +293,11 @@ bool nav_plan_next_turn(const nav_map_t *m,const nav_robot_t *r,const nav_obstac
     double best_gap=-INF,best_turn=-INF;
     if (!turns) { (void)preferred_route(m,&before,start,goal,&out->route,&best_gap);return true; }
     if (before.node_blocked[start] || after.node_blocked[goal]) return true;
+    if (turn_at_start) {
+        /* 停车位出库后在接入点调向 全部路网按目标航向通行 */
+        if (preferred_route(m,&after,start,goal,&out->route,&best_gap)) out->turn_index=0;
+        return true;
+    }
     /* 枚举可通行的首条路段 再按目标航向规划余下路段 */
     for (int i=0;i<m->road_count;i++) {
         const nav_road_t *first=&m->roads[i];

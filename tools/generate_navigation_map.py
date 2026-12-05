@@ -29,7 +29,7 @@ words.append(len(m['forbidden']))
 for a in m['forbidden']: words.extend([q(a[k]) for k in ['x','y','w','h']])
 words.extend([0,0,q(m['size']),q(m['size']),len(frames)])
 for f in frames: words.extend([f['zone'],q(f['x']),q(f['y']),q(f['map_yaw'])])
-words.append(len(headings))
+words.extend([q(frames[1]['map_yaw']),len(headings)])
 for h in headings: words.extend([h['node'],q(h['yaw'])])
 crc=zlib.crc32(b''.join(struct.pack('<I',v & 0xffffffff) for v in words))
 nodes=',\n        '.join('{%s, %s}'%(n['x'],n['y']) for n in m['nodes'])
@@ -77,7 +77,7 @@ bool field_map_get_start_node(uint8_t zone, int *node) {
 }
 '''%(nodes,len(m['edges']),len(m['forbidden']),',\n        '.join(roads),areas,crc)
 frame_rows=',\n    '.join('{{%s, %s}, %s}'%(f['x'],f['y'],f['map_yaw']) for f in frames)
-source=source.replace('#include <stddef.h>', '#include <stddef.h>\n#include <math.h>\n\n/** @brief 两个启停区中心和初始车头在固定地图中的航向 */\n/* 里程计原点在启停区中心 初始 X 轴朝车头 Y 轴朝车左 */\nstatic const nav_start_frame_t frames[2] = {\n    '+frame_rows+'\n};')
+source=source.replace('#include <stddef.h>', '#include <stddef.h>\n#include <math.h>\n\n/** @brief 两个启停区中心和初始车头在固定地图中的航向 */\n/* 两区各自以停车位为原点 坐标轴沿用 2 区的出发方向 */\nstatic const nav_start_frame_t frames[2] = {\n    '+frame_rows+'\n};')
 source=source.replace('static const nav_map_t map = {', 'static const nav_map_t map = {\n    /* 固定地图场界按最小横纵坐标和对应轴长记录 */\n    .bounds={0, 0, %s, %s},'%(m['size'],m['size']))
 source+=r'''
 
@@ -91,9 +91,7 @@ bool field_map_get_frame(uint8_t zone, nav_start_frame_t *out) {
 bool field_map_to_odom(uint8_t zone, nav_point_t point, nav_point_t *out) {
     nav_start_frame_t frame;
     if (out==NULL || !isfinite(point.x) || !isfinite(point.y) || !field_map_get_frame(zone,&frame)) return false;
-    /* 两个启停区的初始车头分别沿地图 Y 轴负向和正向 */
-    const double s=zone==1U?-1.0:1.0;
-    *out=(nav_point_t){s*(point.y-frame.origin.y),-s*(point.x-frame.origin.x)};
+    *out=(nav_point_t){point.y-frame.origin.y,frame.origin.x-point.x};
     return isfinite(out->x) && isfinite(out->y);
 }
 
@@ -101,8 +99,7 @@ bool field_map_to_odom(uint8_t zone, nav_point_t point, nav_point_t *out) {
 bool field_map_to_fixed(uint8_t zone, nav_point_t point, nav_point_t *out) {
     nav_start_frame_t frame;
     if (out==NULL || !isfinite(point.x) || !isfinite(point.y) || !field_map_get_frame(zone,&frame)) return false;
-    const double s=zone==1U?-1.0:1.0;
-    *out=(nav_point_t){frame.origin.x-s*point.y,frame.origin.y+s*point.x};
+    *out=(nav_point_t){frame.origin.x-point.y,frame.origin.y+point.x};
     return isfinite(out->x) && isfinite(out->y);
 }
 
@@ -112,7 +109,7 @@ bool field_map_to_fixed(uint8_t zone, nav_point_t point, nav_point_t *out) {
  * @param area 固定地图中的矩形 单位毫米
  * @param out 输出最小横纵坐标和沿轴的尺寸
  * @return 成功转换矩形时返回真
- * @note 里程计坐标轴相对地图轴旋转正九十度或负九十度 用两个对角点即可确定矩形
+ * @note 里程计坐标轴相对地图轴逆时针旋转九十度 用两个对角点即可确定矩形
  */
 static bool transform_area(uint8_t zone, nav_area_t area, nav_area_t *out) {
     nav_point_t a,b;
@@ -140,9 +137,10 @@ bool field_map_build_odom(uint8_t zone, nav_map_t *out) {
     return true;
 }
 '''
-source+='\n/** @brief 返回两区共用的工位目标航向 扫码和启停区以零度为目标 */\ndouble field_map_target_heading(int node, double incoming_yaw) {\n    switch(node) {\n'
+source+='\n/** @brief 停车位车头相对共用里程计 X 轴的航向 */\ndouble field_map_start_heading(uint8_t zone) {\n    nav_start_frame_t frame;\n    return field_map_get_frame(zone,&frame)?nav_wrap_heading(frame.map_yaw-frames[1].map_yaw):0.0;\n}\n'
+source+='\n/** @brief 工位共用目标航向 回库使用对应停车位的起始航向 */\ndouble field_map_target_heading(int node, double incoming_yaw) {\n    switch(node) {\n'
 for h in headings: source+='    case %s: return %s;\n'%(h['node'],h['yaw'])
-source+='    case FIELD_NODE_START_1: case FIELD_NODE_QR: case FIELD_NODE_START_2: return 0.0;\n    default: return incoming_yaw;\n    }\n}\n'
+source+='    case FIELD_NODE_START_1: return field_map_start_heading(1U);\n    case FIELD_NODE_START_2: return field_map_start_heading(2U);\n    case FIELD_NODE_QR: return 0.0;\n    default: return incoming_yaw;\n    }\n}\n'
 args.output.parent.mkdir(parents=True,exist_ok=True)
 args.output.write_text(source,encoding='utf-8')
 print('Map CRC32 %08X (%d,%d)'%(crc,crc>>16,crc&65535))

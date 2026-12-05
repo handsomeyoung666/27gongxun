@@ -54,10 +54,14 @@
  function actions(scene,stage){
    if(!stage.ok)return [];
    const result=[],exit=departure(scene,stage);
-   if(exit)result.push({type:1,...F.mapToOdom(scene.zone,exit[1]),yaw:stage.fromYaw});
+   if(exit){
+     const access=F.mapToOdom(scene.zone,exit[1]);
+     result.push({type:1,...access,yaw:stage.fromYaw});
+     if(stage.turnIndex===0)result.push({type:2,...access,yaw:stage.targetYaw});
+   }
    for(const [i,signed] of stage.edges.entries()){
      const road=scene.map.edges.find(e=>e.id===Math.abs(signed)),part=signed>0?road.points:road.points.slice().reverse();
-     for(const p of part.slice(1))result.push({type:1,...F.mapToOdom(scene.zone,p),yaw:stage.turnIndex===1&&i>=1?stage.targetYaw:stage.fromYaw});
+     for(const p of part.slice(1))result.push({type:1,...F.mapToOdom(scene.zone,p),yaw:stage.turnIndex>=0&&i>=stage.turnIndex?stage.targetYaw:stage.fromYaw});
      if(i+1===stage.turnIndex)result.push({type:2,...F.mapToOdom(scene.zone,part.at(-1)),yaw:stage.targetYaw});
    }
    const parking=returnToParking(scene,stage);
@@ -65,12 +69,18 @@
    if(parking)result.push({type:1,...finish,yaw:stage.targetYaw});
    result.push({type:3,...finish,yaw:stage.targetYaw});return result;
  }
- function leg(scene,from,to,entry,target,cache=new Map()){
+ function turnAtDeparture(scene,index,to){return scene.zone===1&&index===0&&to===1;}
+ function leg(scene,from,to,entry,target,cache=new Map(),turnAtStart=false){
    entry=F.wrap(entry);target=F.wrap(target);
    const before=analyze(scene,entry,cache),after=analyze(scene,target,cache),turns=Math.abs(F.wrap(target-entry))>EPS;
    let route=failed(),turnIndex=-1,bestGap=-INF,bestTurn=-INF;
    if(!turns)route=search(scene,before,from,to);
-   else if(!before.blockedNodes[from]&&!after.blockedNodes[to]){
+   else if(turnAtStart){
+     if(!before.blockedNodes[from]){
+       route=search(scene,after,from,to);
+       if(route.ok)turnIndex=0;
+     }
+   }else if(!before.blockedNodes[from]&&!after.blockedNodes[to]){
      for(const edge of before.roads){
        const next=edge.a===from?edge.b:edge.b===from?edge.a:-1;
        if(next<0||next===to||edge.blocked)continue;
@@ -82,7 +92,7 @@
        route={ok:true,nodes:[from,...tail.nodes],edges:[signed,...tail.edges],points:[...part.map(p=>({...p})),...tail.points.slice(1)],distance:length,obstacleClearance:gap,turnClearance:turn};turnIndex=1;
      }
    }
-   const result={...route,from,to,fromYaw:entry,targetYaw:target,turnIndex,turnNode:route.ok&&turnIndex===1?route.nodes[1]:null,
+   const result={...route,from,to,fromYaw:entry,targetYaw:target,turnIndex,turnNode:route.ok&&turnIndex>=0?route.nodes[turnIndex]:null,
      blocked:[before.roads.filter(e=>e.blocked).map(e=>e.id),after.roads.filter(e=>e.blocked).map(e=>e.id)],roadsBefore:before.roads,roadsAfter:after.roads};
    result.odomPoints=result.points.map(p=>F.mapToOdom(scene.zone,p));result.actions=actions(scene,result);return result;
  }
@@ -90,8 +100,8 @@
    const scene=P.validate(input),start=scene.zone===1?0:2,chain=scene.mode==='mission'?[start,1,4,3,6,4,3,6,start]:[start,scene.target],cache=new Map(),stages=[];
    let yaw=F.mapYawToOdom(scene.zone,scene.robot.yaw);
    const initial=analyze(scene,yaw,cache);
-   for(let i=1;i<chain.length;i++){const target=F.targetYaw(chain[i],yaw),stage=leg(scene,chain[i-1],chain[i],yaw,target,cache);stage.index=i-1;if(departure(scene,stage)||returnToParking(scene,stage))stage.actions=actions(scene,stage);stages.push(stage);yaw=target;}
+   for(let i=1;i<chain.length;i++){const target=F.targetYaw(chain[i],yaw),stage=leg(scene,chain[i-1],chain[i],yaw,target,cache,turnAtDeparture(scene,i-1,chain[i]));stage.index=i-1;if(departure(scene,stage)||returnToParking(scene,stage))stage.actions=actions(scene,stage);stages.push(stage);yaw=target;}
    return {scene,roads:initial.roads,stages,ok:stages.every(s=>s.ok),blocked:initial.roads.filter(e=>e.blocked).map(e=>e.id),failed:stages.filter(s=>!s.ok).map(s=>s.index),total:stages.reduce((n,s)=>n+(s.ok?s.distance:0),0)};
  }
- return Object.freeze({plan,leg,actions,departure,returnToParking,radius,turnClearance,policyVersion});
+ return Object.freeze({plan,leg,actions,departure,returnToParking,turnAtDeparture,radius,turnClearance,policyVersion});
 });

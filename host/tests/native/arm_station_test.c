@@ -27,10 +27,10 @@ static nav_run_status_t run_state(uint32_t id)
 static void drive_to_station(uint32_t id)
 {
     test_drive_begin();
-    assert(chassis_set_pose(0.0f, 0.0f, 0.0f) == PLATFORM_ERR_OK);
+    assert(chassis_set_pose(0.0f, 0.0f, -180.0f) == PLATFORM_ERR_OK);
     const nav_scene_header_t header = {
         .scene_id = id, .map_checksum = field_map_checksum(), .zone = 1U,
-        .coordinate_frame = NAV_COORD_ODOM, .robot = {300.0, 270.0, 10.0, 0.0}
+        .coordinate_frame = NAV_COORD_ODOM, .robot = {300.0, 270.0, 10.0, -180.0}
     };
     assert(nav_service_begin(&header, test_now) == PLATFORM_ERR_OK);
     assert(nav_service_commit(id, nav_service_scene_checksum(&header, NULL), test_now) == PLATFORM_ERR_OK);

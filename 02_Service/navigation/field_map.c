@@ -8,7 +8,7 @@
 #include <math.h>
 
 /** @brief 两个启停区中心和初始车头在固定地图中的航向 */
-/* 里程计原点在启停区中心 初始 X 轴朝车头 Y 轴朝车左 */
+/* 两区各自以停车位为原点 坐标轴沿用 2 区的出发方向 */
 static const nav_start_frame_t frames[2] = {
     {{2250, 2250}, -90},
     {{2250, 150}, 90}
@@ -64,7 +64,7 @@ const nav_map_t *field_map_get(void) {
 
 /** @brief 返回包含场界 出发区坐标定义和工位航向的地图 CRC32 */
 uint32_t field_map_checksum(void) { 
-    return 0xE3F3F341U; 
+    return 0x7D77A904U;
 }
 
 /** @brief 将一号或二号启停区映射到对应的接入节点 */
@@ -92,12 +92,7 @@ bool field_map_to_odom(uint8_t zone, nav_point_t point, nav_point_t *out) {
     if (out==NULL || !isfinite(point.x) || !isfinite(point.y) || !field_map_get_frame(zone,&frame)) {
         return false;
     }
-    /* 两个启停区的初始车头分别沿地图 Y 轴负向和正向 */
-    const double s=zone==1U?-1.0:1.0;
-    *out=(nav_point_t){
-        s*(point.y-frame.origin.y),
-        -s*(point.x-frame.origin.x)
-    };
+    *out=(nav_point_t){point.y-frame.origin.y,frame.origin.x-point.x};
     return isfinite(out->x) && isfinite(out->y);
 }
 
@@ -107,11 +102,7 @@ bool field_map_to_fixed(uint8_t zone, nav_point_t point, nav_point_t *out) {
     if (out==NULL || !isfinite(point.x) || !isfinite(point.y) || !field_map_get_frame(zone,&frame)) {
         return false;
     }
-    const double s=zone==1U?-1.0:1.0;
-    *out=(nav_point_t){
-        frame.origin.x-s*point.y,
-        frame.origin.y+s*point.x
-    };
+    *out=(nav_point_t){frame.origin.x-point.y,frame.origin.y+point.x};
     return isfinite(out->x) && isfinite(out->y);
 }
 
@@ -121,7 +112,7 @@ bool field_map_to_fixed(uint8_t zone, nav_point_t point, nav_point_t *out) {
  * @param area 固定地图中的矩形 单位毫米
  * @param out 输出最小横纵坐标和沿轴的尺寸
  * @return 成功转换矩形时返回真
- * @note 里程计坐标轴相对地图轴旋转正九十度或负九十度 用两个对角点即可确定矩形
+ * @note 里程计坐标轴相对地图轴逆时针旋转九十度 用两个对角点即可确定矩形
  */
 static bool transform_area(uint8_t zone, nav_area_t area, nav_area_t *out) {
     nav_point_t a,b;
@@ -149,13 +140,20 @@ bool field_map_build_odom(uint8_t zone, nav_map_t *out) {
     return true;
 }
 
-/** @brief 返回两区共用的工位目标航向 扫码和启停区以零度为目标 */
+double field_map_start_heading(uint8_t zone) {
+    nav_start_frame_t frame;
+    return field_map_get_frame(zone,&frame)?nav_wrap_heading(frame.map_yaw-frames[1].map_yaw):0.0;
+}
+
+/** @brief 工位共用目标航向 回库使用对应停车位的起始航向 */
 double field_map_target_heading(int node, double incoming_yaw) {
     switch(node) {
     case 3: return -90;
     case 4: return 90;
     case 6: return -180;
-    case FIELD_NODE_START_1: case FIELD_NODE_QR: case FIELD_NODE_START_2: return 0.0;
+    case FIELD_NODE_START_1: return field_map_start_heading(1U);
+    case FIELD_NODE_START_2: return field_map_start_heading(2U);
+    case FIELD_NODE_QR: return 0.0;
     default: return incoming_yaw;
     }
 }

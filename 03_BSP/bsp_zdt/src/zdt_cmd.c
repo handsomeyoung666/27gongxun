@@ -19,7 +19,6 @@
 #define ZDT_CODE_POSITION      0xFDU   /* 电机位置 */
 #define ZDT_CODE_HOME          0x9AU   /* 电机回原点 */
 #define ZDT_CODE_REPORT        0x11U   /* 状态报告 */
-#define ZDT_CODE_POS_RPT       0x36U   /* 位置报告 */
 #define ZDT_CODE_MULTI         0xAAU   /* 多电机控制 */
 #define ZDT_CODE_SYNC          0xFFU   /* 同步 */
 

@@ -27,7 +27,7 @@ const nav_map_t *field_map_get(void);
 
 /**
  * @brief 出发区的里程计坐标系在固定地图中的位姿
- * @note 原点为出发区中心 航向为初始车头相对地图 X 轴的角度 单位度
+ * @note 原点为出发区中心 map_yaw 为起步车头相对固定地图 X 轴的角度
  */
 typedef struct { 
     nav_point_t origin; 
@@ -41,6 +41,9 @@ typedef struct {
  * @return 成功读取时返回真
  */
 bool field_map_get_frame(uint8_t zone, nav_start_frame_t *out);
+
+/** @brief 以 2 区车头为零度时所选停车位的起始航向 */
+double field_map_start_heading(uint8_t zone);
 
 /**
  * @brief 将固定地图坐标转换为所选启停区的里程计坐标
@@ -81,7 +84,7 @@ bool field_map_build_odom(uint8_t zone, nav_map_t *out);
  * @brief 查询任务节点在里程计坐标系下的目标航向
  * @param node 目标节点下标
  * @param incoming_yaw 进入当前阶段时的航向 单位度
- * @return 工位使用预设航向 扫码和启停区使用零度 其余节点沿用进入航向
+ * @return 工位使用预设航向 启停区使用各自起始航向 其余节点沿用进入航向
  * @note 两个启停区共用同一套里程计目标航向
  */
 double field_map_target_heading(int node, double incoming_yaw);

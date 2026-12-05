@@ -6,6 +6,7 @@
 
 #include <float.h>
 #include <math.h>
+#include "board_can_config.h"
 #include "board_chassis_config.h"
 #include "can_port.h"
 #include "cmsis_os2.h"
@@ -57,6 +58,9 @@ static uint32_t sample_ms, last_step_ms, command_ms; /* 最近一组轮位时间
 static bool fault_incident_active; /* 本次故障已记录 四轮重新使能后清除 */
 static arm_check_t arm;
 static bool baseline, can_started, imu_started, imu_aligned;
+static bool can_recovering;
+static uint32_t can_retry_ms;
+static unsigned feedback_slot;
 static uint32_t imu_yaw_sequence;
 static float imu_yaw_offset;
 /* 上电先停车并失能 发送成功后清除对应轮位 */
@@ -435,7 +439,9 @@ static bool check_motors(uint32_t now)
         const bsp_zdt_state_t *wheel = &wheels[i];
         const bool position_timeout = !wheel->position_valid ||
                                       now - wheel->position_ms >= CHASSIS_WHEEL_TIMEOUT_MS;
-        if (position_timeout || wheel->faults != 0U) {
+        const bool disabled = wheel->flags_valid && now - wheel->flags_ms < CHASSIS_ARM_FLAGS_MAX_AGE_MS &&
+                              (wheel->flags & ZDT_FLAG_ENABLE) == 0U;
+        if (position_timeout || wheel->faults != 0U || disabled) {
             const uint8_t slot = (uint8_t)i;
             if (state.mode == CHASSIS_ARMING) {
                 state.arm_failed_slot = slot;
@@ -651,32 +657,43 @@ static void send_motion(uint32_t now, float dt, bool new_feedback)
 }
 
 /**
- * @brief 每轮请求位置 仅在使能确认时请求当前轮状态
+ * @brief 按轮位请求位置 使能确认或位置查询被拒绝时读取状态
  * @param now 当前毫秒数
- * @note 查询发送失败时记录轮位并安排停车失能
+ * @note 单次发送失败后结束本拍 下拍从下一轮继续 反馈超时仍由看门狗处理
  */
 static void request_feedback(uint32_t now)
 {
     for (unsigned i = 0U; i < MECANUM_WHEEL_COUNT; ++i) {
-        const bool query_arm = state.mode == CHASSIS_ARMING && i == arm.slot &&
+        const unsigned slot = feedback_slot;
+        feedback_slot = (feedback_slot + 1U) % MECANUM_WHEEL_COUNT;
+        const bool query_arm = state.mode == CHASSIS_ARMING && slot == arm.slot &&
                                (!arm.queried || now - arm.query_ms >= CHASSIS_ARM_FLAGS_PERIOD_MS);
-        platform_err_t err = bsp_zdt_request_position(i);
-        if (err == PLATFORM_ERR_OK && query_arm) {
-            err = bsp_zdt_request_flags(i);
-            if (err == PLATFORM_ERR_OK) {
+        platform_err_t err = bsp_zdt_request_position(slot);
+        if (err == PLATFORM_ERR_OK && (query_arm || wheels[slot].flags_refresh_pending)) {
+            err = bsp_zdt_request_flags(slot);
+            if (err == PLATFORM_ERR_OK && query_arm) {
                 arm.queried = true;
                 arm.query_ms = now;
             }
         }
         if (err != PLATFORM_ERR_OK) {
-            const uint8_t slot = (uint8_t)i;
-            if (state.mode == CHASSIS_ARMING) {
-                state.arm_failed_slot = slot;
-            }
-            fail_chassis(err, true, CHASSIS_FAULT_QUERY_TX, slot);
+            /* Port 保存发送错误 快速结束本拍 避免连等多个发送超时。 */
             return;
         }
     }
+}
+
+/** @brief 读取 CAN 回包 只有端口故障才取消动作并进入恢复 */
+static bool poll_can(void)
+{
+    const platform_err_t err = bsp_zdt_poll();
+    if (err == PLATFORM_ERR_OK || err == PLATFORM_ERR_BUSY) {
+        return true;
+    }
+    fail_chassis(err, true, CHASSIS_FAULT_CAN_POLL, CHASSIS_ARM_NO_FAILED_SLOT);
+    can_recovering = true;
+    can_retry_ms = core_can_get_tick_ms();
+    return false;
 }
 
 /**
@@ -710,6 +727,23 @@ static void run_cycle(const bsp_imu_state_t *imu)
             return;
         }
     }
+    if (can_recovering) {
+        const uint32_t now = core_can_get_tick_ms();
+        if ((int32_t)(now - can_retry_ms) < 0) {
+            return;
+        }
+        const platform_err_t err = bsp_zdt_recover();
+        if (err != PLATFORM_ERR_OK) {
+            if (err != PLATFORM_ERR_BUSY) {
+                can_retry_ms = now + CFG_CAN_RECOVERY_RETRY_MS;
+            }
+            return;
+        }
+        can_recovering = false;
+    }
+    if (!poll_can()) {
+        return;
+    }
     const request_kind_t stop = take_urgent();
     if (stop != NONE) {
         handle_stop(stop);
@@ -732,15 +766,12 @@ static void run_cycle(const bsp_imu_state_t *imu)
         }
     }
 
-    platform_err_t err = bsp_zdt_poll();
-    uint8_t read_slot = CHASSIS_ARM_NO_FAILED_SLOT;
-    for (unsigned i = 0U; i < MECANUM_WHEEL_COUNT && err == PLATFORM_ERR_OK; ++i) {
-        err = bsp_zdt_get_state(i, &wheels[i]);
-        if (err != PLATFORM_ERR_OK) read_slot = (uint8_t)i;
-    }
-    if (err != PLATFORM_ERR_OK) {
-        fail_chassis(err, true, read_slot == CHASSIS_ARM_NO_FAILED_SLOT ? CHASSIS_FAULT_CAN_POLL : CHASSIS_FAULT_WHEEL_READ, read_slot);
-        return;
+    for (unsigned i = 0U; i < MECANUM_WHEEL_COUNT; ++i) {
+        const platform_err_t err = bsp_zdt_get_state(i, &wheels[i]);
+        if (err != PLATFORM_ERR_OK) {
+            fail_chassis(err, true, CHASSIS_FAULT_WHEEL_READ, (uint8_t)i);
+            return;
+        }
     }
 
     const uint32_t now = core_can_get_tick_ms();
@@ -797,10 +828,8 @@ void chassis_step(void)
 
 void chassis_receive_poll(void)
 {
-    if (!can_started) return;
-    const platform_err_t err = bsp_zdt_poll();
-    if (err != PLATFORM_ERR_OK) {
-        fail_chassis(err, true, CHASSIS_FAULT_CAN_POLL, CHASSIS_ARM_NO_FAILED_SLOT);
+    if (can_started && !can_recovering) {
+        (void)poll_can();
     }
 }
 

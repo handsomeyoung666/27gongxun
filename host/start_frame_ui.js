@@ -8,7 +8,7 @@
   card.innerHTML=`<div class="card-head"><h2>出发区坐标</h2><span class="badge" id="start-frame-state">未确认</span></div>
     <div class="start-summary"><strong id="start-frame-profile"></strong><span id="start-map-origin"></span></div>
     <div class="start-actions"><button id="start-apply" type="button" disabled>确认停车位置并归零</button><button id="start-forget" class="quiet" type="button" disabled>取消对齐</button></div>
-    <p id="start-frame-status" class="hint" role="status">按图摆车后确认。两区初始里程计均为 (0, 0, 0°)。</p>
+    <p id="start-frame-status" class="hint" role="status">按图摆车后确认。里程计 X↑ / Y←，1 区起始航向 −180°，2 区 0°。</p>
     <p id="start-frame-pose" class="hint start-pose">局部 X — / Y — · 地图 X — / Y —</p>`;
   $('panel-control').prepend(card);
   const coord=document.createElement('div');coord.className='target-coordinate';
@@ -28,7 +28,7 @@
   function render(){
     const p=F.profile(zone()),available=valid()&&live.connected&&live.valid;
     $('start-frame-profile').textContent=p.name;
-    $('start-map-origin').textContent=`地图中心 (${p.x}, ${p.y}) mm · 初始航向 0°（里程计）`;
+    $('start-map-origin').textContent=`地图中心 (${p.x}, ${p.y}) mm · 初始航向 ${F.startYaw(p.zone)}°（里程计）`;
     $('start-frame-state').textContent=pending?'等待回读':valid()?'已对齐':'未确认';
     $('start-frame-state').dataset.tone=valid()?'good':pending?'warn':'';
     $('start-apply').disabled=!!pending||!hooks||!live.connected||live.mode!==1||live.phase!==0||live.shutdown||live.busy||window.NavClient.isBusy();
@@ -49,7 +49,7 @@
     if(pending){
       if(performance.now()>pending.deadline){invalidate('归零回读未确认，请核对车辆位置后重试。');return;}
       if(pending.acked&&value.valid&&value.world&&value.seq!==pending.sequence&&value.phase===0&&
-          Math.hypot(value.pose[0],value.pose[1])<=1&&Math.abs(F.wrap(value.pose[2]))<=0.5){
+          Math.hypot(value.pose[0],value.pose[1])<=1&&Math.abs(F.wrap(value.pose[2]-pending.yaw))<=0.5){
         calibrated=pending.zone;pending.resolve(true);pending=null;window.FieldView.setOdomFrame(calibrated);
         $('start-frame-status').textContent='已收到归零后的有效里程计；按所选出发区对齐地图。车辆实际摆放由你核对。';
       }
@@ -60,13 +60,14 @@
     if($('start-apply').disabled)return false;
     const token=++epoch;calibrated=null;
     const confirmed=new Promise(resolve=>{
-      pending={zone:zone(),sequence:live.seq,acked:false,deadline:performance.now()+4000,resolve};
+      pending={zone:zone(),yaw:F.startYaw(zone()),sequence:live.seq,acked:false,deadline:performance.now()+4000,resolve};
     });
     const timer=setTimeout(()=>{if(token===epoch&&pending)invalidate('等待归零回读超时。');},4000);
     void confirmed.then(()=>clearTimeout(timer));
     window.FieldView.setOdomFrame(null);window.NavClient.cancel('起点已重新确认，请重新上传规划场景。');
-    $('start-frame-status').textContent='正在请求 POSE (0,0,0°)，等待固件接收及新里程计回读……';render();
-    const accepted=await hooks.zero();if(token!==epoch)return false;
+    const yaw=pending.yaw;
+    $('start-frame-status').textContent='正在设置起步位姿 (0, 0, '+yaw+'°)，等待里程计回读……';render();
+    const accepted=await hooks.zero(yaw);if(token!==epoch)return false;
     if(!accepted){invalidate('归零未确认，本次坐标对齐无效。');return false;}
     pending.acked=true;update(live);hooks.refresh();
     return confirmed;

@@ -139,15 +139,30 @@ static void receive_can_frame(const core_can_frame_t *frame, void *ctx)
     uint16_t size = 0U;
     zdt_rx_t reply = {0};
     bsp_zdt_state_t *state = &states[slot];
-    /* 无效帧只记录故障 保留上次有效反馈和序号 */
+    /* 无效帧计入历史 保留最近有效反馈和设备状态。 */
     if (zdt_can_unwrap(&packet, logical_frame, &size) != ZDT_OK ||
         zdt_motor_parse(&motors[slot], logical_frame, size, &reply) != ZDT_OK) {
-        state->faults |= BSP_ZDT_FAULT_PROTOCOL;
         state->latched_faults |= BSP_ZDT_FAULT_PROTOCOL;
         return;
     }
 
-    state->faults &= (uint8_t)~BSP_ZDT_FAULT_PROTOCOL;
+    if (reply.kind == ZDT_RX_PARAM_ERR || reply.kind == ZDT_RX_FMT_ERR) {
+        const uint8_t fault = reply.kind == ZDT_RX_PARAM_ERR
+            ? BSP_ZDT_FAULT_DEVICE : BSP_ZDT_FAULT_PROTOCOL;
+        state->latched_faults |= fault;
+        if (reply.code == ZDT_CODE_POS_RPT || reply.code == ZDT_CODE_FLAGS ||
+            reply.code == ZDT_CODE_ENCODER) {
+            /* 查询被拒绝不更新反馈 由反馈时效和新状态决定是否停车。 */
+            if (reply.code == ZDT_CODE_POS_RPT && slot < CFG_ZDT_CHASSIS_MOTOR_COUNT) {
+                state->flags_refresh_pending = true;
+            }
+        } else {
+            /* 运动、使能等命令被拒绝时仍走故障路径。 */
+            state->faults |= fault;
+        }
+        return;
+    }
+
     switch (reply.kind) {
     case ZDT_RX_POS:
         state->position_raw = reply.position_raw;
@@ -161,18 +176,13 @@ static void receive_can_frame(const core_can_frame_t *frame, void *ctx)
         state->flags_ms = core_can_get_tick_ms();
         ++state->flags_sequence;
         state->flags_valid = true;
+        state->flags_refresh_pending = false;
         /* 掉电标记由用户置位并在掉电重启时清零 此处只保留原值 */
         if ((reply.flags & (ZDT_FLAG_STALL | ZDT_FLAG_PROTECT)) != 0U) {
             state->faults |= BSP_ZDT_FAULT_DEVICE;
         } else {
-            state->faults &= (uint8_t)~BSP_ZDT_FAULT_DEVICE;
+            state->faults = 0U;
         }
-        break;
-    case ZDT_RX_PARAM_ERR:
-        state->faults |= BSP_ZDT_FAULT_DEVICE;
-        break;
-    case ZDT_RX_FMT_ERR:
-        state->faults |= BSP_ZDT_FAULT_PROTOCOL;
         break;
     default:
         break;
@@ -229,7 +239,24 @@ platform_err_t bsp_zdt_init(void)
 
 platform_err_t bsp_zdt_poll(void)
 {
-    return active ? core_can_poll(CFG_ZDT_CAN) : PLATFORM_ERR_NOT_INITIALIZED;
+    if (!active) {
+        return PLATFORM_ERR_NOT_INITIALIZED;
+    }
+    const platform_err_t result = core_can_poll(CFG_ZDT_CAN);
+    if (result != PLATFORM_ERR_OK && result != PLATFORM_ERR_BUSY) {
+        /* 断链后的运动和使能判断必须使用新回包 诊断历史与序号继续保留。 */
+        for (uint32_t slot = 0U; slot < CFG_ZDT_MOTOR_COUNT; ++slot) {
+            states[slot].position_valid = false;
+            states[slot].flags_valid = false;
+            states[slot].flags = 0U;
+        }
+    }
+    return result;
+}
+
+platform_err_t bsp_zdt_recover(void)
+{
+    return active ? core_can_recover(CFG_ZDT_CAN) : PLATFORM_ERR_NOT_INITIALIZED;
 }
 
 /**
@@ -334,7 +361,11 @@ platform_err_t bsp_zdt_request_position(uint32_t slot)
 
 platform_err_t bsp_zdt_request_flags(uint32_t slot)
 {
-    return motor_command(slot, zdt_motor_request_flags);
+    const platform_err_t result = motor_command(slot, zdt_motor_request_flags);
+    if (result == PLATFORM_ERR_OK) {
+        states[slot].flags_refresh_pending = false;
+    }
+    return result;
 }
 
 platform_err_t bsp_zdt_get_state(uint32_t slot, bsp_zdt_state_t *out)

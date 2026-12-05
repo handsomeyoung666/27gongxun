@@ -123,7 +123,8 @@
     let snapshot;
     try{
       snapshot=scene();
-      if(Math.abs(window.StartFrames.mapYawToOdom(snapshot.zone,snapshot.robot.yaw))>0.5){
+      const F=window.StartFrames;
+      if(Math.abs(F.wrap(F.mapYawToOdom(snapshot.zone,snapshot.robot.yaw)-F.startYaw(snapshot.zone)))>0.5){
         throw new Error('初始航向与所选停车位不一致，请恢复该区的初始航向。');
       }
     }catch(error){status(error.message,true);return;}

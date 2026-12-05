@@ -22,6 +22,7 @@ extern "C" {
 #define ZDT_ADDR_BROADCAST      0x00U    /* 广播地址；普通单机组帧接口拒绝使用 */
 
 #define ZDT_CODE_ENCODER        0x31U    /* 线性化校准后的单圈绝对编码器值 (5.5.7) */
+#define ZDT_CODE_POS_RPT        0x36U    /* 实时位置 */
 #define ZDT_CODE_FLAGS          0x3AU    /* 电机状态标志 (5.5.15) */
 
 /* 0x3A 电机状态标志位定义 (手册 5.5.15) */

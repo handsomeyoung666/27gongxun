@@ -34,6 +34,9 @@ extern CAN_HandleTypeDef hcan1;
 #define CAN_FLAG_FOV0 0x10000000U
 uint32_t test_get_flag(uint32_t flag);
 void test_clear_flag(uint32_t flag);
+void test_reset_can(void);
+#define __HAL_RCC_CAN1_FORCE_RESET() test_reset_can()
+#define __HAL_RCC_CAN1_RELEASE_RESET() ((void)0)
 #define __HAL_CAN_GET_FLAG(h,f) ((void)(h),test_get_flag(f))
 #define __HAL_CAN_CLEAR_FLAG(h,f) ((void)(h),test_clear_flag(f))
 static inline uint32_t __get_PRIMASK(void){return 0;}
@@ -46,6 +49,7 @@ uint32_t HAL_CAN_IsTxMessagePending(CAN_HandleTypeDef *h,uint32_t mask);
 uint32_t HAL_CAN_GetRxFifoFillLevel(CAN_HandleTypeDef *h,uint32_t fifo);
 uint32_t HAL_CAN_GetTxMailboxesFreeLevel(CAN_HandleTypeDef *h);
 HAL_StatusTypeDef HAL_CAN_ConfigFilter(CAN_HandleTypeDef *h,CAN_FilterTypeDef *f);
+HAL_StatusTypeDef HAL_CAN_Init(CAN_HandleTypeDef *h);
 HAL_StatusTypeDef HAL_CAN_Start(CAN_HandleTypeDef *h);
 HAL_StatusTypeDef HAL_CAN_Stop(CAN_HandleTypeDef *h);
 HAL_StatusTypeDef HAL_CAN_AbortTxRequest(CAN_HandleTypeDef *h,uint32_t mask);

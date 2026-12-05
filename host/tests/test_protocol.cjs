@@ -1,6 +1,6 @@
 const {spawn}=require('node:child_process'),assert=require('node:assert/strict'),path=require('node:path');
 const root=path.resolve(__dirname,'..');
-const P=require(path.join(root,'field_planner.js')),N=require(path.join(root,'nav_protocol.js')),H=require(path.join(root,'heading_planner.js'));
+const P=require(path.join(root,'field_planner.js')),N=require(path.join(root,'nav_protocol.js')),H=require(path.join(root,'heading_planner.js')),Frames=require(path.join(root,'start_frames.js'));
 function crc(s){let c=65535;for(const b of Buffer.from(s)){c^=b<<8;for(let bit=0;bit<8;bit++)c=((c<<1)^((c&32768)?0x1021:0))&65535;}return c;}
 const child=spawn((process.env.NAV_TEST_RUNNER||path.join(__dirname,'native-build/protocol_runner.exe')),[],{stdio:['pipe','pipe','inherit'],windowsHide:true});
 let partial='',next=1,calls=0,maxFrame=0;const pending=new Map();let metaResolve;
@@ -44,8 +44,8 @@ async function upload(id,scene){await req(N.begin(id,scene));for(const [i,o] of 
  await req('HELLO','HELLO');await raw('PING',0);assert.equal(N.state(await req('NAVSTATE 201','NAVSTATE'),201).state,6);
  const old=N.begin(202,s).split(' ');old.splice(5,1);await req(old.join(' '),'ERR');const bad=N.begin(202,s).split(' ');bad[5]='0';await req(bad.join(' '),'ERR');
  const single=P.defaultScene();single.mode='single';single.target=0;await upload(203,single);await req('NAVPLAN 203 0 0');await meta('!step');
- assert.deepEqual(await req('NAVPOINTS 203 0 0','NAVPOINTS'),[203,0,1,0,1,130000,-145000]);
- assert.deepEqual(await req('NAVACTS 203 0 0','NAVACTS'),[203,0,2,0,2,1,130000,-145000,0,3,130000,-145000,0]);
+ assert.deepEqual(await req('NAVPOINTS 203 0 0','NAVPOINTS'),[203,0,1,0,1,-130000,145000]);
+ assert.deepEqual(await req('NAVACTS 203 0 0','NAVACTS'),[203,0,2,0,2,1,-130000,145000,-180000,3,-130000,145000,-180000]);
  await req('NAVACTS 203 0 2','ERR');await req('NAVACTS 203 8 0','ERR');await req('NAVBLOCK 203 0 2','ERR');await req('NAVBLOCK 203','ERR');
  assert.deepEqual(await req('AXINFO','AXINFO'),[1,5,6,3000,255,999999999,500,300]);
  await req('AXEN 1 1','ERR');await req('AXSPD 5 3001 0','ERR');await req('AXPOS 6 3 100 100 0','ERR');
@@ -69,14 +69,19 @@ async function upload(id,scene){await req(N.begin(id,scene));for(const [i,o] of 
  const runState=id=>req('NAVRUNSTATE '+id,'NAVRUNSTATE');
  async function prepare(id,scene,zero=true){
    await req('HELLO','HELLO');await raw('PING',0);await meta('!drive-init');
-   if(zero)await req('POSE 0 0 0');
+   if(zero)await req('POSE 0 0 '+Frames.startYaw(scene.zone)*1000);
    await upload(id,scene);await req('NAVPLAN '+id+' '+(scene.mode==='mission'?1:0)+' '+scene.target);
    await meta('!step');await raw('PING',0);
  }
  for(const zone of [1,2]){
    const id=300+zone,scene=P.defaultScene();scene.zone=zone;scene.robot.yaw=zone===1?-90:90;
    await prepare(id,scene,zone!==1);
-   if(zone===1){assert.deepEqual(await req('NAVRUN '+id,'ERR'),[10]);await req('POSE 0 0 0');}
+   if(zone===1){
+     assert.deepEqual(await req('NAVRUN '+id,'ERR'),[10]);
+     await req('POSE 0 0 0');
+     assert.deepEqual(await req('NAVRUN '+id,'ERR'),[10]);
+     await req('POSE 0 0 -180000');
+   }
    await req('NAVRUN '+id);await req('NAVRUN '+id);
    assert.equal((await runState(id))[1],1);
    assert.equal(await meta('!drive'),'!DRIVE IDLE');
@@ -121,12 +126,12 @@ async function upload(id,scene){await req(N.begin(id,scene));for(const [i,o] of 
  assert.equal(await meta('!drive'),'!DRIVE IDLE');
  const headingDrift=P.defaultScene();headingDrift.mode='single';headingDrift.target=1;
  await prepare(307,headingDrift);
- await meta('!yaw 5');
+ await meta('!yaw -175');
  assert.deepEqual(await req('NAVRUN 307','ERR'),[10]);
- await req('POSE 0 0 0');await req('NAVRUN 307');await meta('!mode 3');await meta('!step');
- assert.equal(await meta('!drive'),'!DRIVE 130.000 -145.000 0.000 0 0.000');
+ await req('POSE 0 0 -180000');await req('NAVRUN 307');await meta('!mode 3');await meta('!step');
+ assert.equal(await meta('!drive'),'!DRIVE -130.000 145.000 0.000 1 -180.000');
  await raw('PING',0);await meta('!drive-done');await meta('!yaw 5');await meta('!step');
- assert.equal(await meta('!drive'),'!DRIVE 1050.000 -145.000 0.000 0 0.000');
+ assert.equal(await meta('!drive'),'!DRIVE -1050.000 145.000 0.000 0 0.000');
  await meta('!drive-done');await meta('!step');
  assert.deepEqual(await runState(307),[307,4,0,1,1,0]);
  console.log('PASS heading drift: parking alignment still checked; the next move corrects a 5-degree drift towards the planned heading.');

@@ -26,7 +26,7 @@ function fixture(){
    else if(verb==='DISARM')b.mode=1;
    else if(verb==='POSE'){
      if(b.poseBehavior==='reject')answer='ERR 9';
-     else if(b.poseBehavior==='ok'){b.pose=[0,0,0];b.world=1;}
+     else if(b.poseBehavior==='ok'){b.pose=body.slice(1).map(Number);b.world=1;}
    }
    else if(verb==='DIAG')return;
    if(!cancelled)controller.enqueue(encodeFrame(id,answer));
@@ -56,13 +56,14 @@ function fixture(){
  await page.click('#start-apply');await page.waitForTimeout(200);assert.equal(await page.textContent('#start-frame-state'),'等待回读');
  await page.evaluate(()=>board.freeze=false);await page.waitForFunction(()=>StartFrameUI.isAligned());
  let pose=page.locator('[data-device-pose]');await pose.waitFor();assert.equal(await pose.getAttribute('data-x'),'2250');assert.equal(await pose.getAttribute('data-y'),'2250');assert.equal(await pose.getAttribute('data-yaw'),'-90');
- assert.equal(await page.textContent('#pose-yaw'),'0.0');assert.match(await page.textContent('#start-frame-profile'),/Y→/);
+ assert(await page.evaluate(()=>sent.some(row=>row.join(' ')==='POSE 0 0 -180000')));
+ assert.equal(await page.textContent('#pose-yaw'),'-180.0');assert.match(await page.textContent('#start-frame-profile'),/Y→/);
  // Explicit movement tests only exercise a mock device; check exact command bytes after conversion.
  await page.click('#arm');await page.waitForFunction(()=>!document.getElementById('goto').disabled);
  await page.fill('#target-x','100');await page.fill('#target-y','-200');await page.click('#goto');
- await page.waitForFunction(()=>sent.some(row=>row.join(' ')==='GOTO 100000 -200000'));
+ await page.waitForFunction(()=>sent.some(row=>row.join(' ')==='GOTO -100000 200000'));
  await page.selectOption('#target-frame','map');await page.fill('#target-x','2050');await page.fill('#target-y','2150');await page.click('#goto');
- await page.waitForFunction(()=>sent.filter(row=>row.join(' ')==='GOTO 100000 -200000').length===2);
+ await page.waitForFunction(()=>sent.filter(row=>row.join(' ')==='GOTO -100000 200000').length===2);
  const commandsBefore=await page.evaluate(()=>sent.filter(row=>['POSE','GOTO','JOG','TURN'].includes(row[0])).length);
  await page.selectOption('#field-zone','2');assert.equal(await page.textContent('#start-frame-state'),'未确认');assert(await page.locator('#goto').isDisabled());
  assert.equal(await page.evaluate(()=>sent.filter(row=>['POSE','GOTO','JOG','TURN'].includes(row[0])).length),commandsBefore);
@@ -81,6 +82,6 @@ function fixture(){
  }
  await page.setViewportSize({width:1536,height:900});await page.selectOption('#field-zone','1');await page.reload();await page.waitForSelector('#start-apply');await page.screenshot({path:path.join(root,'preview.png'),fullPage:true});
  assert.deepEqual(errors,[]);
- console.log('PASS dual-start browser (mock): ACK/readback/fresh sequence, two zero headings, map/local payloads, zone switch, origin reset, rejected POSE, manual override, disconnect, one-screen layout. No hardware.');
+ console.log('PASS dual-start browser (mock): ACK/readback/fresh sequence, shared axes and two parking headings, map/local payloads, zone switch, origin reset, rejected POSE, manual override, disconnect, one-screen layout. No hardware.');
  }finally{await browser.close();server.close();}
 })().catch(e=>{console.error(e);server.close();process.exitCode=1;});

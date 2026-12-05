@@ -71,7 +71,7 @@
         <section class="card" aria-labelledby="motion-title">
           <div class="card-head"><h2 id="motion-title">底盘控制</h2><span class="badge" id="mode-state">—</span></div>
           <div class="arm-row">
-            <button id="arm" class="primary" type="button" disabled>一键使能</button>
+            <button id="arm" class="primary" type="button" aria-describedby="arm-feedback" disabled>一键使能</button>
             <button id="disarm" type="button" disabled>失能</button>
             <button id="stop" class="stop" type="button" disabled>■ 停车</button>
           </div>
@@ -107,6 +107,14 @@
         <h2 id="diagnostics-title">最近底盘故障</h2><span id="fault-state" class="badge">未连接</span>
       </div>
       <p id="fault-summary" class="hint" role="status">连接配套固件后读取最近故障。</p>
+      <h3>四轮使能确认</h3>
+      <p id="wheel-arm-feedback" class="hint"></p>
+      <ul id="wheel-arm-states" class="wheel-arm-states">
+        <li>左后 <span id="wheel-arm-0" class="badge">未连接</span></li>
+        <li>左前 <span id="wheel-arm-1" class="badge">未连接</span></li>
+        <li>右前 <span id="wheel-arm-2" class="badge">未连接</span></li>
+        <li>右后 <span id="wheel-arm-3" class="badge">未连接</span></li>
+      </ul>
       <div class="card-head">
         <p id="log-state" class="hint">连接后记录操作、反馈和故障。</p>
         <button id="export-log" class="primary" type="button" disabled>导出日志 CSV</button>

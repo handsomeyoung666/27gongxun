@@ -9,16 +9,21 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/** @brief 每步控制一个执行器，等待完成后推进 */
+/** @brief 每步等待本步动作全部完成后推进 */
 typedef enum {
     ARM_STEP_NONE, /* 动作尚未配置 */
-    ARM_STEP_X,
-    ARM_STEP_Z,
-    ARM_STEP_R,
+    ARM_STEP_MOVE,
     ARM_STEP_GRIP_OPEN,
     ARM_STEP_GRIP_CLOSE,
     ARM_STEP_WAIT
 } arm_step_kind_t;
+
+/** @brief 移动步骤选择的轴 可用按位或组合 */
+enum {
+    ARM_AXIS_X = 1U << 0,
+    ARM_AXIS_Z = 1U << 1,
+    ARM_AXIS_R = 1U << 2
+};
 
 /** @brief 固定动作编号 由工位任务选择 */
 typedef enum {
@@ -32,13 +37,17 @@ typedef enum {
 typedef struct {
     arm_step_kind_t kind;
     union {
-        int32_t position_pulse; /* X/Z 相对上电零点的目标 单位为控制脉冲 */
-        float angle_deg;      /* R 轴相对参考零点的目标 单位度 */
+        struct {
+            uint8_t axes;      /* ARM_AXIS_X/Z/R 的组合 */
+            int32_t x_pulse;   /* X 轴相对上电零点的目标 控制脉冲 */
+            int32_t z_pulse;   /* Z 轴相对上电零点的目标 控制脉冲 */
+            float r_deg;       /* R 轴相对参考零点的目标 输出角度 */
+        } move;
         uint32_t wait_ms;     /* 等待时间 单位毫秒 */
     } target;
-    uint16_t speed_x10;       /* X/Z 转速 单位十分之一转每分钟 0 使用默认值 */
-    uint8_t accel;            /* X/Z 驱动加速度档位 0 使用默认值 */
-    uint32_t timeout_ms;      /* 电机或舵机步骤的时限 单位毫秒 */
+    uint16_t speed_x10;       /* 本步 X/Z 共用转速 单位十分之一转每分钟 0 使用默认值 */
+    uint8_t accel;            /* 本步 X/Z 共用加速度档位 0 使用默认值 */
+    uint32_t timeout_ms;      /* 整步时限 单位毫秒 */
 } arm_step_t;
 
 /** @brief 机械臂服务的工作阶段 */

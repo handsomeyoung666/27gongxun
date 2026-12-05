@@ -2,12 +2,14 @@ const assert=require('node:assert/strict'),P=require('../field_planner.js'),F=re
 for(const zone of [1,2]){
  const s=P.defaultScene();s.zone=zone;s.robot.yaw=F.profile(zone).yaw;
  const complete=H.plan(s);assert(complete.ok);
- const start=zone===1?0:2,first=complete.stages[0],access=F.mapToOdom(zone,s.map.nodes[start]);
- assert.deepEqual(first.actions[0],{type:1,...access,yaw:0});
- assert.deepEqual(first.actions[1],{type:1,...F.mapToOdom(zone,s.map.nodes[1]),yaw:0});
+ const yaw=F.startYaw(zone),start=zone===1?0:2,first=complete.stages[0],access=F.mapToOdom(zone,s.map.nodes[start]);
+ assert.deepEqual(first.actions[0],{type:1,...access,yaw});
+ assert.equal(first.turnIndex,zone===1?0:-1);
+ if(zone===1)assert.deepEqual(first.actions[1],{type:2,...access,yaw:0});
+ assert.deepEqual(first.actions[zone===1?2:1],{type:1,...F.mapToOdom(zone,s.map.nodes[1]),yaw:0});
  const last=complete.stages.at(-1);
  assert.deepEqual(last.actions.slice(-3),[
-   {type:1,...access,yaw:0},{type:1,x:0,y:0,yaw:0},{type:3,x:0,y:0,yaw:0},
+   {type:1,...access,yaw},{type:1,x:0,y:0,yaw},{type:3,x:0,y:0,yaw},
  ]);
  assert.equal(P.distance(...H.returnToParking(s,last)),Math.hypot(zone===1?130:190,145));
  assert(complete.stages.every(stage=>stage.blocked.every(ids=>!ids.includes(11)&&!ids.includes(12))));
@@ -15,8 +17,8 @@ for(const zone of [1,2]){
  assert.deepEqual(complete.stages[1].actions,H.leg(s,1,4,0,90).actions);
  const exitOnly=P.clone(s);exitOnly.mode='single';exitOnly.target=start;
  exitOnly.obstacles=[{id:1,x:2250,y:zone===1?2350:50,r:25}];
- assert.deepEqual(H.plan(exitOnly).stages[0].actions,[{type:1,...access,yaw:0},{type:3,...access,yaw:0}]);
- assert.deepEqual(complete.stages.map(s=>s.targetYaw),[0,90,-90,-180,90,-90,-180,0]);
+ assert.deepEqual(H.plan(exitOnly).stages[0].actions,[{type:1,...access,yaw},{type:3,...access,yaw}]);
+ assert.deepEqual(complete.stages.map(s=>s.targetYaw),[0,90,-90,-180,90,-90,-180,yaw]);
  const leg=H.leg(s,1,4,0,90);assert.deepEqual(leg.nodes,[1,5,4]);assert.equal(leg.turnIndex,1);
  assert.deepEqual(leg.actions.map(a=>[a.type,a.yaw]),[[1,0],[2,90],[1,90],[3,90]]);
  const obstacle={id:1,x:1020,y:1280,r:5};s.obstacles=[obstacle];
@@ -31,11 +33,11 @@ for(const zone of [1,2]){
  const zero=H.leg(s,1,1,0,0);assert(zero.ok);assert.equal(zero.actions.length,1);assert.equal(zero.actions[0].type,3);
  for(const stage of complete.stages){
    if(stage.turnIndex===1){assert(stage.nodes[1]!==stage.to);assert.equal(stage.actions.filter(a=>a.type===2).length,1);}
-   else assert.equal(stage.actions.filter(a=>a.type===2).length,0);
+   else assert.equal(stage.actions.filter(a=>a.type===2).length,stage.turnIndex===0?1:0);
    assert.equal(stage.actions.at(-1).yaw,stage.targetYaw);
  }
 }
-assert.equal(N.mapChecksum(P.defaultScene()),0xe3f3f341);
+assert.equal(N.mapChecksum(P.defaultScene()),0x7d77a904);
 {
  const s=P.defaultScene(),edge=s.map.edges.find(e=>e.id===4),a=edge.points[0],b=edge.points[1];
  edge.points.splice(1,0,{x:(a.x+b.x)/2,y:(a.y+b.y)/2});

@@ -9,6 +9,8 @@ static bsp_zdt_state_t fake_wheels[4];
 static platform_err_t poll_error, motion_error, shutdown_error;
 static int query_error_slot=-1, stale_slot=-1, frozen_sequence_slot=-1;
 static unsigned flags_queries;
+static unsigned recovery_attempts;
+static unsigned group_sends;
 static bool last_group_zero;
 static int mutex_marker;
 osMutexId_t osMutexNew(const osMutexAttr_t *a){(void)a;return &mutex_marker;}
@@ -17,11 +19,12 @@ int osMutexRelease(osMutexId_t m){(void)m;return osOK;}
 uint32_t core_can_get_tick_ms(void){return clock_ms;}
 platform_err_t bsp_zdt_init(void){return PLATFORM_ERR_OK;}
 platform_err_t bsp_zdt_poll(void){return poll_error;}
+platform_err_t bsp_zdt_recover(void){recovery_attempts++;return poll_error;}
 platform_err_t bsp_zdt_get_state(uint32_t i,bsp_zdt_state_t *out){assert(i<4);*out=fake_wheels[i];return PLATFORM_ERR_OK;}
 platform_err_t bsp_zdt_stop(uint32_t i){assert(i<4);return shutdown_error;}
 platform_err_t bsp_zdt_disable(uint32_t i){assert(i<4);return shutdown_error;}
 platform_err_t bsp_zdt_enable(uint32_t i){assert(i<4);return PLATFORM_ERR_OK;}
-platform_err_t bsp_zdt_set_group_speed_x10(const int16_t *s,uint32_t n,uint8_t a){(void)a;assert(n==4);last_group_zero=true;for(unsigned i=0;i<n;i++)if(s[i])last_group_zero=false;return motion_error;}
+platform_err_t bsp_zdt_set_group_speed_x10(const int16_t *s,uint32_t n,uint8_t a){(void)a;assert(n==4);group_sends++;last_group_zero=true;for(unsigned i=0;i<n;i++)if(s[i])last_group_zero=false;return motion_error;}
 platform_err_t bsp_zdt_request_position(uint32_t i){assert(i<4);if((int)i==query_error_slot)return PLATFORM_ERR_FAIL;if((int)i!=stale_slot){fake_wheels[i].position_valid=true;fake_wheels[i].position_ms=clock_ms;if((int)i!=frozen_sequence_slot)fake_wheels[i].position_sequence++;}return PLATFORM_ERR_OK;}
 platform_err_t bsp_zdt_request_flags(uint32_t i){assert(i<4);flags_queries++;fake_wheels[i].flags_valid=true;fake_wheels[i].flags_ms=clock_ms;fake_wheels[i].flags_sequence++;return PLATFORM_ERR_OK;}
 platform_err_t bsp_imu_init(void){return PLATFORM_ERR_OK;}
@@ -271,7 +274,29 @@ int main(int argc,char **argv){
   move();motion_error=PLATFORM_ERR_FAIL;step();
   chassis_status_t s=current();assert(s.fault.source==CHASSIS_FAULT_MOTION_TX&&s.fault.slot==255&&s.fault.error==PLATFORM_ERR_FAIL);
  }else if(!strcmp(argv[1],"query")){
-  query_error_slot=1;step();assert(current().fault.source==CHASSIS_FAULT_QUERY_TX&&current().fault.slot==1);
+  move();query_error_slot=1;step();
+  assert(current().mode==CHASSIS_READY&&current().phase==CHASSIS_MOTION_VELOCITY);
+  assert(current().fault.sequence==0&&!current().shutdown_pending);
+  query_error_slot=-1;step();assert(current().odom_valid&&current().fault.sequence==0);
+  query_error_slot=1;
+  for(unsigned i=0;i<12&&current().mode==CHASSIS_READY;i++)step();
+  assert(current().fault.source==CHASSIS_FAULT_POSITION_TIMEOUT&&current().fault.slot==1);
+ }else if(!strcmp(argv[1],"rx-retry")){
+  move();poll_error=PLATFORM_ERR_BUSY;chassis_receive_poll();step();
+  assert(current().mode==CHASSIS_READY&&current().phase==CHASSIS_MOTION_VELOCITY);
+  assert(current().fault.sequence==0&&recovery_attempts==0);
+ }else if(!strcmp(argv[1],"can-recovery")){
+  move();assert(chassis_set_velocity(150,0,0)==PLATFORM_ERR_OK);
+  const unsigned sent=group_sends;
+  poll_error=PLATFORM_ERR_FAIL;
+  chassis_receive_poll();step();step();
+  assert(current().mode==CHASSIS_FAULT&&current().shutdown_pending&&recovery_attempts==1);
+  poll_error=PLATFORM_ERR_OK;
+  for(unsigned i=0;i<9;i++)step();
+  assert(recovery_attempts==2&&group_sends==sent);
+  assert(current().mode==CHASSIS_FAULT&&!current().shutdown_pending&&current().odom_valid);
+  assert(current().phase==CHASSIS_MOTION_IDLE&&current().fault.source==CHASSIS_FAULT_CAN_POLL);
+  assert(chassis_set_velocity(150,0,0)==PLATFORM_ERR_BUSY);
  }else if(!strcmp(argv[1],"timeout")){
   stale_slot=2;for(int i=0;i<12;i++)step();assert(current().fault.source==CHASSIS_FAULT_POSITION_TIMEOUT&&current().fault.slot==2);
  }else if(!strcmp(argv[1],"poll")){

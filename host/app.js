@@ -67,7 +67,7 @@ let renderQueued = false;
 
 function badge(id, text, tone = "") {
   const node = el(id);
-  node.textContent = text;
+  if (node.textContent !== text) node.textContent = text;
   node.dataset.tone = tone;
 }
 
@@ -77,22 +77,63 @@ function notice(text, bad = false) {
   node.dataset.tone = bad ? "bad" : "";
 }
 
-function renderArmFeedback() {
-  const node = el("arm-feedback");
+function armBlockReason(coordinateBusy) {
+  if (connecting) return "正在连接串口";
+  if (!handshake) return "请先连接串口";
+  if (!status) return "等待 MCU 状态回包";
+  if (status.shutdown) return "等待底盘停车或失能完成";
+  if (status.mode === 0) return "等待底盘启动";
+  if (status.mode === 2) return "正在逐轮确认使能";
+  if (status.mode === 3) return "底盘已使能";
+  if (busy || stopping || coordinateBusy) return "等待当前操作完成";
+  if (status.phase !== 0) return "等待底盘空闲";
+  if (!status.valid) return "四轮里程计无效，等待电机位置反馈";
+  return "";
+}
+
+function renderArmFeedback(coordinateBusy = window.NavClient.isBusy() || window.StartFrameUI.isPending()) {
   const info = armInfo?.mode === status?.mode ? armInfo : null;
-  let message = "";
+  const block = armBlockReason(coordinateBusy);
+  const active = status?.mode === 3 && !status.shutdown;
+  const button = el("arm");
+  button.disabled = Boolean(block);
+  button.title = block || "请求 MCU 逐轮使能";
+  button.textContent = active ? "已使能" : status?.mode === 2 && !status.shutdown ? "使能中" : "一键使能";
+  button.dataset.tone = active ? "good" : "";
+
+  let message = block || "底盘空闲，可使能";
   let tone = "";
-  if (status?.mode === 2) {
-    message = info ? "逐轮确认中 · " + info.count + " / 4" : "正在等待四轮使能确认";
-  } else if (status?.mode === 3) {
+  if (status?.mode === 2 && !status.shutdown && info) {
+    message = "逐轮确认中 · " + info.count + " / 4";
+  } else if (active) {
     message = status.error === 2 ? "保持使能 · 已停车，等待状态反馈" : "四轮使能已确认";
     tone = status.error ? "" : "good";
   } else if (info?.error && info.slot < wheelNames.length) {
-    message = "使能失败 · " + wheelNames[info.slot] + "轮 · " + deviceError(info.error);
+    const failure = "使能失败 · " + wheelNames[info.slot] + "轮 · " + deviceError(info.error);
+    message = block ? block + " · " + failure : failure;
     tone = "bad";
   }
-  if (node.textContent !== message) node.textContent = message;
-  node.dataset.tone = tone;
+  badge("arm-feedback", message, tone);
+  badge("wheel-arm-feedback", message, tone);
+
+  for (const [slot] of wheelNames.entries()) {
+    let text = handshake ? "未确认" : "未连接";
+    let wheelTone = "";
+    if (status?.shutdown) {
+      text = "停车处理中";
+    } else if (info?.error && info.slot === slot) {
+      text = "使能失败";
+      wheelTone = "bad";
+    } else if (status?.mode !== 1 && info && (info.mask & (1 << slot))) {
+      text = status.mode === 4 ? "此前确认" : "已确认";
+      wheelTone = status.mode === 4 ? "" : "good";
+    } else if (status?.mode === 2) {
+      text = "等待确认";
+    } else if (status?.mode === 1) {
+      text = "底盘失能";
+    }
+    badge("wheel-arm-" + slot, text, wheelTone);
+  }
 }
 
 function render() {
@@ -104,7 +145,6 @@ function render() {
   const allowNav = ready && idle && !busy && !coordinateBusy;
   el("connect").textContent = link.connection ? "断开串口" : "连接串口";
   el("connect").disabled = connecting || Boolean(link.closing);
-  el("arm").disabled = !(idle && (status.mode === 1 || status.mode === 4) && status.valid && !busy);
   el("disarm").disabled = !handshake;
   el("stop").disabled = !handshake;
   el("origin").disabled = !(idle && status.mode !== 2 && !busy && !coordinateBusy);
@@ -135,12 +175,11 @@ function render() {
   el("world-state").textContent = live && status.world ? "里程计坐标基准已设定" : "点到点前请先确认坐标基准";
   el("map-hint").textContent = !pose ? "等待有效里程计" : status.world ? "世界坐标 · mm" : "相对坐标 · mm";
   el("clear-trace").disabled = !trace.length;
-  renderArmFeedback();
+  renderArmFeedback(coordinateBusy);
   renderLog(live);
   queueMap();
   window.NavClient.update({connected:live && !connecting,mode:status?.mode,phase:status?.phase,valid:status?.valid,manualBusy:busy || stopping>0,shutdown:status?.shutdown || window.StartFrameUI.isPending() || window.AuxMotors.isMoving() || window.RotationAxis.isMoving()});
   window.StartFrameUI.update({...status,connected:live && !connecting,busy});
-  if (coordinateBusy) el("arm").disabled=true;
   window.AuxMotors.update({connected:live&&!connecting,navBusy:window.NavClient.isBusy() || window.RotationAxis.isMoving()});
   window.RotationAxis.update({connected:live&&!connecting,otherMotion:!!status?.phase ||
     !!status?.shutdown || window.NavClient.isBusy() || window.AuxMotors.isMoving() || stopping>0});
@@ -567,7 +606,7 @@ function drawMap() {
 
 window.StartFrameUI.bind({
   refresh:render,
-  zero:()=>command("POSE 0 0 0", "固件已接收归零请求，等待有效里程计确认", ()=>{
+  zero:yaw=>command("POSE 0 0 " + Math.round(yaw * 1000), "固件已接收归零请求，等待有效里程计确认", ()=>{
     trace=[];goal=null;lastSequence=status?.seq??null;
   })
 });

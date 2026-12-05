@@ -72,7 +72,7 @@ typedef struct {
 /** @brief 一段任务的路线 出发和目标航向以及可选的原地调向事件 */
 typedef struct {
     nav_route_t route;
-    int turn_index; /* 路径中的节点下标 一表示在首条路段终点调向 负一表示无调向事件 */
+    int turn_index; /* 调向节点下标 零为出库接入点 一为首条路段终点 负一为无需调向 */
     double start_yaw, target_yaw; /* 阶段出发和目标航向 单位度 */
     uint32_t blocked[2]; /* 按路段数组下标记录封锁位 第一组对应出发航向 第二组对应目标航向 */
 } nav_heading_plan_t;
@@ -94,14 +94,15 @@ double nav_wrap_heading(double yaw);
  * @param goal 终点节点下标
  * @param start_yaw 阶段出发航向 单位度
  * @param target_yaw 阶段目标航向 单位度
+ * @param turn_at_start 出库后是否在路网起点调向
  * @param out 输出路线 调向位置和两种航向各自的路段封锁位图
  * @return 输入有效并完成规划分析时返回真 路线是否可行由结果中的路径状态表示
- * @note 航向变化时仅在首条路段终点原地调向 候选节点须与起点相邻且不能是目标节点
+ * @note 常规调向位于首条路段终点 候选节点须与起点相邻且不能是目标节点
  * @note 最短距离优先 同距时选随机障碍净间距较大者 再选旋转余量较大者
  */
 bool nav_plan_next_turn(const nav_map_t *map, const nav_robot_t *robot,
     const nav_obstacle_t *obstacles, int count, int start, int goal,
-    double start_yaw, double target_yaw, nav_heading_plan_t *out);
+    double start_yaw, double target_yaw, bool turn_at_start, nav_heading_plan_t *out);
 
 /**
  * @brief 校验场景并判定各节点和路段是否可通行

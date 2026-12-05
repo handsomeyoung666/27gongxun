@@ -295,6 +295,11 @@ static platform_err_t stage_actions(uint8_t index, uint16_t offset,
         action.yaw = stage.plan.start_yaw;
         (void)field_map_to_odom(zone, field_map_get()->nodes[stage.from], &action.point);
         collect_action(&cursor, offset, action, actions, count);
+        if (stage.plan.turn_index == 0) {
+            action.type = NAV_ACTION_TURN;
+            action.yaw = stage.plan.target_yaw;
+            collect_action(&cursor, offset, action, actions, count);
+        }
     }
     for (int i=0;i<stage.plan.route.count;i++) {
         const int signed_id=stage.plan.route.edges[i];const nav_road_t *e=find_road(signed_id);
@@ -339,7 +344,8 @@ platform_err_t nav_service_get_actions(uint32_t id, uint8_t index, uint16_t offs
 
 static bool at_parking(const chassis_status_t *chassis) {
     const double yaw=published_stages[0].plan.start_yaw;
-    return fabs(yaw)<=0.5 && hypotf(chassis->pose.x_mm,chassis->pose.y_mm)<=3.0f &&
+    return fabs(nav_wrap_heading(yaw-field_map_start_heading(active.zone)))<=0.5 &&
+           hypotf(chassis->pose.x_mm,chassis->pose.y_mm)<=3.0f &&
            fabs(nav_wrap_heading(chassis->pose.yaw_deg-yaw))<=1.0;
 }
 
@@ -534,8 +540,9 @@ void nav_service_process(uint32_t now) {
     nav_stage_result_t stage={.from=work_mode?chain[work_index]:start,.to=work_mode?chain[work_index+1]:work_target};
     /* 根据工位要求选定阶段终点航向 再规划调向前后的路段 */
     const double target_heading=field_map_target_heading(stage.to,work_heading);
+    const bool turn_at_start=work_index==0U && work_header.zone==1U && stage.to==FIELD_NODE_QR;
     const bool valid=nav_plan_next_turn(&work_map,&work_header.robot,work_obstacles,work_header.obstacle_count,
-        stage.from,stage.to,work_heading,target_heading,&stage.plan);
+        stage.from,stage.to,work_heading,target_heading,turn_at_start,&stage.plan);
     if (!lock()) return;
     /* 计算期间任务可能已被取消 发布前复核任务代次 */
     if (generation!=epoch || status.state!=NAV_RUNNING) { unlock();return; }

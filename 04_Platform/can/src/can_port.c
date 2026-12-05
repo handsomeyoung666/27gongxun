@@ -263,12 +263,54 @@ platform_err_t core_can_stop(en_core_can_t id)
     return PLATFORM_ERR_OK;
 }
 
-/**
- * @brief 轮询接收 FIFO0
- *
- * @param id         逻辑 CAN 总线
- * @retval PLATFORM_ERR_OK/PLATFORM_ERR_PARAM/PLATFORM_ERR_NOT_INIT
- */
+/** @brief 恢复本地端口故障 普通 Bus-Off 由硬件恢复 */
+platform_err_t core_can_recover(en_core_can_t id)
+{
+    if (!valid_id(id)) {
+        return PLATFORM_ERR_PARAM;
+    }
+    if (s_sending[id] != 0U || s_polling[id] != 0U) {
+        return PLATFORM_ERR_BUSY;
+    }
+
+    CAN_HandleTypeDef *h = s_can_map[id];
+    if (s_diag[id].faulted == 0U) {
+        if (s_diag[id].started == 0U) {
+            return PLATFORM_ERR_NOT_INITIALIZED;
+        }
+        /* 普通 Bus-Off 交给 bxCAN 的自动恢复。 */
+        if ((h->Instance->ESR & CAN_ESR_BOFF) != 0U) {
+            return PLATFORM_ERR_BUSY;
+        }
+        /* 丢弃恢复前留在 FIFO 的旧回包 由任务重新请求反馈。 */
+        const uint32_t queued = HAL_CAN_GetRxFifoFillLevel(h, CAN_RX_FIFO0);
+        for (uint32_t i = 0U; i < queued; ++i) {
+            CAN_RxHeaderTypeDef header;
+            uint8_t data[8];
+            if (HAL_CAN_GetRxMessage(h, CAN_RX_FIFO0, &header, data) != HAL_OK) {
+                save_error(id);
+                return PLATFORM_ERR_BUSY;
+            }
+        }
+        return PLATFORM_ERR_OK;
+    }
+
+    /* Abort 已失效时直接复位外设 清掉可能残留的运动帧。 */
+    uint32_t mask = diag_enter();
+    s_diag[id].started = 0U;
+    diag_exit(mask);
+    CFG_CAN_FORCE_RESET();
+    CFG_CAN_RELEASE_RESET();
+
+    const HAL_StatusTypeDef status = HAL_CAN_Init(h);
+    if (status != HAL_OK) {
+        save_error(id);
+        return map_hal(status);
+    }
+    return core_can_start(id);
+}
+
+/** @brief 轮询接收 FIFO0 保留暂时读失败与端口故障的区别 */
 platform_err_t core_can_poll(en_core_can_t id)
 {
     CAN_RxHeaderTypeDef header;
@@ -293,7 +335,7 @@ platform_err_t core_can_poll(en_core_can_t id)
     save_error(id);
 
     /* Bus-Off 时 CAN 已无法正常通信 */
-    if ((h->Instance->ESR & CAN_ESR_BOFF) != 0U) {
+    if (s_diag[id].faulted != 0U || (h->Instance->ESR & CAN_ESR_BOFF) != 0U) {
         return PLATFORM_ERR_FAIL;
     }
 
@@ -326,14 +368,19 @@ platform_err_t core_can_poll(en_core_can_t id)
                                 frame.data) != HAL_OK) {
 
             save_error(id);
+            uint32_t mask = diag_enter();
+            s_diag[id].rx_error_count++;
+            diag_exit(mask);
             s_polling[id] = 0U;
 
-            return PLATFORM_ERR_FAIL;
+            return PLATFORM_ERR_BUSY;
         }
 
         if (header.DLC > 8U) {
-            s_polling[id] = 0U;
-            return PLATFORM_ERR_FAIL;
+            uint32_t mask = diag_enter();
+            s_diag[id].rx_error_count++;
+            diag_exit(mask);
+            continue;
         }
 
         /*
